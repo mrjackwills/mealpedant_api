@@ -381,8 +381,10 @@ impl IncognitoRouter {
                 };
 
                 let mut cookie = Cookie::new(C!(state.cookie_name), ulid.to_string());
+
+                // TODO refactor this, I'm not a fan, what happens in the prefix isn't www?
                 if let Some(host) = state.domain.host_str() {
-                    cookie.set_domain(host.to_owned());
+                    cookie.set_domain(host.strip_prefix("www").unwrap_or(host).to_owned());
                 }
                 cookie.set_path("/");
                 cookie.set_secure(state.run_mode.is_production());
@@ -1708,8 +1710,13 @@ mod tests {
                 .or_else(|| part.strip_prefix("domain="))
         });
 
-        // The Domain attribute must exactly match the host of the configured origin
-        let expected_host = test_setup.app_env.fully_qualified_domain.host_str();
+        // The Domain attribute must be the apex host of the configured origin,
+        // i.e. any leading "www." is stripped
+        let expected_host = test_setup
+            .app_env
+            .fully_qualified_domain
+            .host_str()
+            .map(|h| h.strip_prefix("www.").unwrap_or(h));
         assert_eq!(domain, expected_host);
     }
 
@@ -1733,15 +1740,17 @@ mod tests {
         assert!(cookie.is_some());
 
         let cookie = cookie.unwrap();
+        let hosted_domain = test_setup
+            .app_env
+            .fully_qualified_domain
+            .host_str()
+            .unwrap();
+        let expected_domain = hosted_domain.strip_prefix("www.").unwrap_or(hosted_domain);
         assert!(
             cookie.to_str().unwrap().contains(
                 format!(
                     "HttpOnly; SameSite=Strict; Path=/; Domain={}; Max-Age=21600",
-                    test_setup
-                        .app_env
-                        .fully_qualified_domain
-                        .host_str()
-                        .unwrap()
+                    expected_domain
                 )
                 .as_str()
             )
