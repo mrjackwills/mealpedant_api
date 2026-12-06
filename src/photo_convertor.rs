@@ -34,15 +34,15 @@ impl PhotoLocationEnv {
     }
 
     pub fn get_pathbuff(&self, photo: ij::PhotoName) -> PathBuf {
-        match photo {
-            ij::PhotoName::Converted(name) => PathBuf::from(&self.converted)
-                .join(&name[0..3])
-                .join(&name[3..6])
-                .join(name),
-            ij::PhotoName::Original(name) => PathBuf::from(&self.original)
-                .join(&name[0..3])
-                .join(&name[3..6])
-                .join(name),
+        let (base, name) = match photo {
+            ij::PhotoName::Converted(name) => (&self.converted, name),
+            ij::PhotoName::Original(name) => (&self.original, name),
+        };
+
+        let path = PathBuf::from(base);
+        match (name.get(0..3), name.get(3..6)) {
+            (Some(first), Some(second)) => path.join(first).join(second).join(name),
+            _ => path.join(name),
         }
     }
 }

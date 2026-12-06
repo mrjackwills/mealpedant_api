@@ -106,6 +106,10 @@ pub mod ij {
         }
         /// Verify that a string matches the expected format
         pub fn valid_name(file_name: String) -> Option<Self> {
+            if !file_name.is_ascii() {
+                return None;
+            }
+
             let path = std::path::Path::new(&file_name);
 
             let ext = path.extension()?;
@@ -128,7 +132,7 @@ pub mod ij {
                 return None;
             }
 
-            let (ulid, suffix) = file_name.split_at(26);
+            let (ulid, suffix) = file_name.split_at_checked(26)?;
             let suffix_chars = suffix
                 .split_once('.')
                 .unwrap_or_default()

@@ -658,6 +658,21 @@ mod tests {
     }
 
     #[test]
+    /// A multi-byte name must not panic. See fixes.1.md F-02.
+    fn incoming_serializer_photo_name_multibyte_no_panic() {
+        let test = |name: String| {
+            let deserializer: StringDeserializer<ValueError> = name.into_deserializer();
+            let result = IncomingDeserializer::photo_name_hex(deserializer);
+            assert!(result.is_err());
+            assert_eq!(result.unwrap_err().to_string(), "photo_name");
+        };
+
+        // Byte 26 falls inside the two-byte char without the ASCII guard.
+        test(format!("{}é00.jpg", "a".repeat(25)));
+        test(format!("{}é01.webp", "a".repeat(25)));
+    }
+
+    #[test]
     fn incoming_serializer_backup_name_invalid() {
         let test = |name: String| {
             let deserializer: StringDeserializer<ValueError> = name.into_deserializer();
