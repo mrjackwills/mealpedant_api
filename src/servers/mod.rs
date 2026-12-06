@@ -228,6 +228,21 @@ fn cors_origin(app_env: &AppEnv) -> String {
     }
 }
 
+/// Return the `Domain` value for a session cookie.
+/// Remove a leading `www.` so that the cookie is valid for the apex site.
+/// Return `None` when the host cannot accept a `Domain` attribute.
+pub fn cookie_domain(domain: &url::Url) -> Option<String> {
+    let host = domain.host_str()?;
+    let apex = host
+        .strip_prefix("www.")
+        .unwrap_or(host)
+        .trim_end_matches('.');
+    if apex.is_empty() || apex.parse::<IpAddr>().is_ok() || !apex.contains('.') {
+        return None;
+    }
+    Some(apex.to_owned())
+}
+
 fn create_cors_layer(app_env: &AppEnv) -> Result<CorsLayer, ApiError> {
     let cors_url = cors_origin(app_env);
 
@@ -297,6 +312,7 @@ pub mod api_tests {
     };
     use crate::helpers::{gen_random_hex, now_utc};
     use crate::parse_env::AppEnv;
+    use crate::servers::cookie_domain;
     use crate::sleep;
     use crate::{C, get_db};
 
@@ -1056,5 +1072,41 @@ pub mod api_tests {
                 .unwrap()
                 .is_match(result.as_str().unwrap())
         );
+    }
+
+    fn domain(input: &str) -> Option<String> {
+        cookie_domain(&url::Url::parse(input).unwrap())
+    }
+
+    #[test]
+    fn http_mod_cookie_domain_some() {
+        assert_eq!(
+            domain("https://www.example.com"),
+            Some(String::from("example.com"))
+        );
+
+        assert_eq!(
+            domain("https://wwwfoo.com"),
+            Some(String::from("wwwfoo.com"))
+        );
+        assert_eq!(
+            domain("https://example.com"),
+            Some(String::from("example.com"))
+        );
+        assert_eq!(
+            domain("https://a.b.example.com"),
+            Some(String::from("a.b.example.com"))
+        );
+        assert_eq!(
+            domain("https://www.example.com."),
+            Some(String::from("example.com"))
+        );
+    }
+
+    #[test]
+    fn http_mod_cookie_domain_none() {
+        assert_eq!(domain("http://127.0.0.1:8080"), None);
+        assert_eq!(domain("http://[::1]:8080"), None);
+        assert_eq!(domain("http://localhost:3000"), None);
     }
 }
