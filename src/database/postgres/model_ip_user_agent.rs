@@ -1,4 +1,4 @@
-use fred::{clients::Pool, interfaces::KeysInterface};
+use fred::{clients::Pool, interfaces::KeysInterface, types::Expiration};
 use std::net::IpAddr;
 
 use axum::{
@@ -11,7 +11,7 @@ use sqlx::{PgPool, Postgres, Transaction, types::ipnetwork::IpNetwork};
 use crate::{
     C,
     api_error::ApiError,
-    database::redis::RedisKey,
+    database::redis::{ONE_DAY_AS_SEC, RedisKey},
     servers::{ApiState, ReqIP, get_user_agent_header},
 };
 
@@ -48,15 +48,23 @@ impl ModelUserAgentIp {
         RedisKey::CacheUseragent(useragent).to_string()
     }
 
+    /// Cache both ids, with the same expiry, so that the cache cannot grow without limit
     async fn insert_cache(&self, redis: &Pool) -> Result<(), ApiError> {
+        let expire = || Some(Expiration::EX(ONE_DAY_AS_SEC));
         redis
-            .set::<(), _, _>(Self::key_ip(self.ip), self.ip_id, None, None, false)
+            .set::<(), _, _>(
+                Self::key_ip(self.ip),
+                self.ip_id,
+                expire(),
+                None,
+                false,
+            )
             .await?;
         Ok(redis
             .set(
                 Self::key_useragent(&self.user_agent),
                 self.user_agent_id,
-                None,
+                expire(),
                 None,
                 false,
             )
@@ -326,5 +334,30 @@ mod tests {
             .await
             .unwrap();
         assert!(cache.is_some());
+    }
+
+    #[tokio::test]
+    /// Both cache keys have the same ttl
+    async fn db_postgres_model_ip_useragent_cache_ttl() {
+        let test_setup = setup().await;
+        let req = TestSetup::gen_req();
+
+        let result = ModelUserAgentIp::get(&test_setup.postgres, &test_setup.redis, &req).await;
+        assert!(result.is_ok());
+
+        let ip_ttl: i64 = test_setup
+            .redis
+            .ttl(ModelUserAgentIp::key_ip(req.ip))
+            .await
+            .unwrap();
+        let user_agent_ttl: i64 = test_setup
+            .redis
+            .ttl(ModelUserAgentIp::key_useragent(&req.user_agent))
+            .await
+            .unwrap();
+
+        assert!(ip_ttl > 0);
+        assert_eq!(ip_ttl, user_agent_ttl);
+        assert!(ip_ttl <= ONE_DAY_AS_SEC);
     }
 }
