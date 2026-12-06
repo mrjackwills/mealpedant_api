@@ -35,6 +35,7 @@ const MIME_WEBP: &str = "image/webp";
 const MIME_JPEG: &str = "image/jpeg";
 
 const HEADER_NO_CACHE: HeaderValue = HeaderValue::from_static("no-cache");
+const HEADER_PRIVATE_NO_STORE: HeaderValue = HeaderValue::from_static("private, no-store");
 const HEADER_MAX_AGE: HeaderValue = HeaderValue::from_static("max-age=8640000");
 
 pub struct StaticRouter;
@@ -162,7 +163,7 @@ impl StaticRouter {
                     not_found()
                 } else {
                     let cache = if photoname.is_dave() {
-                        HEADER_NO_CACHE
+                        HEADER_PRIVATE_NO_STORE
                     } else {
                         HEADER_MAX_AGE
                     };
@@ -175,8 +176,11 @@ impl StaticRouter {
             }
             PhotoName::Original(_) => {
                 if user.is_some() {
-                    (Self::serve_photo(state.photo_env.get_pathbuff(photoname), HEADER_NO_CACHE)
-                        .await)
+                    (Self::serve_photo(
+                        state.photo_env.get_pathbuff(photoname),
+                        HEADER_PRIVATE_NO_STORE,
+                    )
+                    .await)
                         .map_or_else(
                             |()| not_found(),
                             axum::response::IntoResponse::into_response,
@@ -596,7 +600,7 @@ mod tests {
                 if !original && jack {
                     "max-age=8640000"
                 } else {
-                    "no-cache"
+                    "private, no-store"
                 }
             );
 
