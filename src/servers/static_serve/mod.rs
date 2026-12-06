@@ -263,7 +263,7 @@ mod tests {
                 }
             }
         }
-        photo_names.shuffle(&mut rand::thread_rng());
+        photo_names.shuffle(&mut rand::rng());
         photo_names[0].clone()
     }
 

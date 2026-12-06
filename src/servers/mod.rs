@@ -280,6 +280,7 @@ pub mod api_tests {
     use fred::types::scan::Scanner;
     use futures::TryStreamExt;
     use jiff::civil::Date;
+    use rand::RngExt;
     use regex::Regex;
     use reqwest::StatusCode;
     use sqlx::PgPool;
@@ -298,8 +299,6 @@ pub mod api_tests {
     use crate::parse_env::AppEnv;
     use crate::sleep;
     use crate::{C, get_db};
-
-    use rand::{Rng, distributions::Alphanumeric};
 
     use serde::{Deserialize, Serialize};
     use serde_json::Value;
@@ -875,8 +874,8 @@ pub mod api_tests {
 
         let version = crate::servers::api::get_api_version();
 
-        let random_route: String = rand::thread_rng()
-            .sample_iter(&Alphanumeric)
+        let random_route: String = rand::rng()
+            .sample_iter(&rand::distr::Alphanumeric)
             .take(16)
             .map(char::from)
             .collect();
