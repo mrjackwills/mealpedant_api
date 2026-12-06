@@ -93,6 +93,14 @@ impl PhotoConvertor {
             .join(file_name)
     }
 
+    /// Calculate the watermark origin, clamped to the image bounds
+    fn watermark_origin(image: (u32, u32), watermark: (u32, u32)) -> (i64, i64) {
+        (
+            i64::from(image.0.saturating_sub(watermark.0).saturating_sub(4)),
+            i64::from(image.1.saturating_sub(watermark.1).saturating_sub(4)),
+        )
+    }
+
     pub async fn convert_photo(
         original_photo: Photo,
         photo_env: &PhotoLocationEnv,
@@ -109,8 +117,10 @@ impl PhotoConvertor {
 
             let mut converted_img = img.resize(1000, 1000, image::imageops::FilterType::Lanczos3);
             let watermark = image::open(location_watermark)?;
-            let watermark_x = i64::from(converted_img.width() - watermark.width() - 4);
-            let watermark_y = i64::from(converted_img.height() - watermark.height() - 4);
+            let (watermark_x, watermark_y) = Self::watermark_origin(
+                (converted_img.width(), converted_img.height()),
+                (watermark.width(), watermark.height()),
+            );
             image::imageops::overlay(&mut converted_img, &watermark, watermark_x, watermark_y);
 
             let encoder = webp::Encoder::from_image(&converted_img).map_err(|_| {
@@ -141,5 +151,24 @@ impl PhotoConvertor {
             original: original_file_name,
             converted: converted_file_name,
         })
+    }
+}
+
+/// cargo watch -q -c -w src/ -x 'test photo_convertor -- --test-threads=1 --nocapture'
+#[cfg(test)]
+mod tests {
+    use super::PhotoConvertor;
+
+    #[test]
+    fn watermark_origin_clamps_to_zero() {
+        assert_eq!(
+            PhotoConvertor::watermark_origin((1000, 1000), (100, 50)),
+            (896, 946)
+        );
+        assert_eq!(
+            PhotoConvertor::watermark_origin((1, 1000), (200, 50)),
+            (0, 946)
+        );
+        assert_eq!(PhotoConvertor::watermark_origin((10, 10), (20, 20)), (0, 0));
     }
 }
