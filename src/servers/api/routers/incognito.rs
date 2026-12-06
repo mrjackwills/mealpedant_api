@@ -202,14 +202,13 @@ impl IncognitoRouter {
 
                 let password_hash = ArgonHash::new(C!(body.password)).await?;
 
-                tokio::try_join!(
-                    ModelUser::update_password(
-                        &state.postgres,
-                        reset_user.registered_user_id,
-                        password_hash
-                    ),
-                    ModelPasswordReset::consume(&state.postgres, reset_user.password_reset_id)
-                )?;
+                ModelPasswordReset::consume_and_set_password(
+                    &state.postgres,
+                    reset_user.password_reset_id,
+                    reset_user.registered_user_id,
+                    &password_hash,
+                )
+                .await?;
 
                 Email::new(
                     &reset_user.full_name,

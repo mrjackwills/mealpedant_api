@@ -1,6 +1,6 @@
 use sqlx::{PgPool, types::time::OffsetDateTime};
 
-use crate::api_error::ApiError;
+use crate::{api_error::ApiError, argon::ArgonHash};
 
 use super::ModelUserAgentIp;
 
@@ -17,13 +17,22 @@ pub struct ModelPasswordReset {
 }
 
 impl ModelPasswordReset {
-    /// Check if a given email address' domain is in the table of banned domains
+    /// Consume any older resets, and insert a new password reset entry
     pub async fn insert(
         db: &PgPool,
         registered_user_id: i64,
         secret: &str,
         req: ModelUserAgentIp,
-    ) -> Result<(), sqlx::Error> {
+    ) -> Result<(), ApiError> {
+        let mut transaction = db.begin().await?;
+
+        sqlx::query!(
+            "UPDATE password_reset SET consumed = 'true' WHERE registered_user_id = $1 AND consumed IS NOT TRUE",
+            registered_user_id
+        )
+        .execute(&mut *transaction)
+        .await?;
+
         sqlx::query!(
             "
 INSERT INTO 
@@ -40,19 +49,38 @@ VALUES
             req.ip_id,
             req.user_agent_id
         )
-        .execute(db)
+        .execute(&mut *transaction)
         .await?;
+
+        transaction.commit().await?;
         Ok(())
     }
 
-    /// Set the password reset as consumed, so that it can't be used again
-    pub async fn consume(db: &PgPool, password_reset_id: i64) -> Result<(), ApiError> {
+    /// Set the new password, and consume the reset, in one transaction
+    pub async fn consume_and_set_password(
+        db: &PgPool,
+        password_reset_id: i64,
+        registered_user_id: i64,
+        password_hash: &ArgonHash,
+    ) -> Result<(), ApiError> {
+        let mut transaction = db.begin().await?;
+
+        sqlx::query!(
+            "UPDATE registered_user SET password_hash = $1 WHERE registered_user_id = $2",
+            password_hash.to_string(),
+            registered_user_id
+        )
+        .execute(&mut *transaction)
+        .await?;
+
         sqlx::query!(
             "UPDATE password_reset SET consumed = 'true' WHERE password_reset_id = $1",
             password_reset_id
         )
-        .execute(db)
+        .execute(&mut *transaction)
         .await?;
+
+        transaction.commit().await?;
         Ok(())
     }
 
@@ -84,7 +112,10 @@ VALUES
         WHERE
             ru.email = $1
             AND pr.timestamp >= NOW () - INTERVAL '1 hour'
-            AND pr.consumed IS NOT TRUE",
+            AND pr.consumed IS NOT TRUE
+        ORDER BY
+            pr.timestamp DESC
+        LIMIT 1",
             email.to_lowercase()
         )
         .fetch_optional(db)
@@ -100,9 +131,9 @@ SELECT
     ru.registered_user_id AS "registered_user_id!",
     ru.email AS "email!",
     ru.full_name AS "full_name!",
-    pr.timestamp,
-    pr.password_reset_id,
-    pr.reset_string,
+    pr.timestamp AS "timestamp!",
+    pr.password_reset_id AS "password_reset_id!",
+    pr.reset_string AS "reset_string!",
     tfs.two_fa_secret,
     (
         SELECT
@@ -111,7 +142,7 @@ SELECT
             two_fa_backup
         WHERE
             registered_user_id = ru.registered_user_id
-    ) AS two_fa_backup_count
+    ) AS "two_fa_backup_count!"
 FROM
     password_reset pr
 LEFT JOIN
