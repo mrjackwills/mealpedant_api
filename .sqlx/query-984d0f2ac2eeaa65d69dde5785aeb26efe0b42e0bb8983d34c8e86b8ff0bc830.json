@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\nSELECT\n    ru.registered_user_id AS \"registered_user_id!\",\n    ru.email AS \"email!\",\n    ru.full_name AS \"full_name!\",\n    pr.timestamp,\n    pr.password_reset_id,\n    pr.reset_string,\n    tfs.two_fa_secret,\n    (\n        SELECT\n            COALESCE(COUNT(*), 0)\n        FROM\n            two_fa_backup\n        WHERE\n            registered_user_id = ru.registered_user_id\n    ) AS two_fa_backup_count\nFROM\n    password_reset pr\nLEFT JOIN\n    registered_user ru USING(registered_user_id)\nLEFT JOIN\n    two_fa_secret tfs USING(registered_user_id)\nWHERE\n    pr.reset_string = $1\n    AND pr.timestamp >= NOW () - INTERVAL '1 hour'\n    AND pr.consumed IS NOT TRUE",
+  "query": "\nSELECT\n    ru.registered_user_id AS \"registered_user_id!\",\n    ru.email AS \"email!\",\n    ru.full_name AS \"full_name!\",\n    pr.timestamp AS \"timestamp!\",\n    pr.password_reset_id AS \"password_reset_id!\",\n    pr.reset_string AS \"reset_string!\",\n    tfs.two_fa_secret,\n    (\n        SELECT\n            COALESCE(COUNT(*), 0)\n        FROM\n            two_fa_backup\n        WHERE\n            registered_user_id = ru.registered_user_id\n    ) AS \"two_fa_backup_count!\"\nFROM\n    password_reset pr\nLEFT JOIN\n    registered_user ru USING(registered_user_id)\nLEFT JOIN\n    two_fa_secret tfs USING(registered_user_id)\nWHERE\n    pr.reset_string = $1\n    AND pr.timestamp >= NOW () - INTERVAL '1 hour'\n    AND pr.consumed IS NOT TRUE",
   "describe": {
     "columns": [
       {
@@ -38,7 +38,7 @@
       },
       {
         "ordinal": 3,
-        "name": "timestamp",
+        "name": "timestamp!",
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
@@ -49,7 +49,7 @@
       },
       {
         "ordinal": 4,
-        "name": "password_reset_id",
+        "name": "password_reset_id!",
         "type_info": "Int8",
         "origin": {
           "Table": {
@@ -60,7 +60,7 @@
       },
       {
         "ordinal": 5,
-        "name": "reset_string",
+        "name": "reset_string!",
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -82,7 +82,7 @@
       },
       {
         "ordinal": 7,
-        "name": "two_fa_backup_count",
+        "name": "two_fa_backup_count!",
         "type_info": "Int8",
         "origin": "Expression"
       }
@@ -93,15 +93,15 @@
       ]
     },
     "nullable": [
-      true,
-      true,
-      true,
       false,
       false,
       false,
+      true,
+      true,
+      true,
       true,
       null
     ]
   },
-  "hash": "5a892cbb31c24e5d600623575a1b5d4f2b993c801ed53a12b0e140a31223d202"
+  "hash": "984d0f2ac2eeaa65d69dde5785aeb26efe0b42e0bb8983d34c8e86b8ff0bc830"
 }
