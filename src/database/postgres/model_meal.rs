@@ -34,18 +34,15 @@ impl ModelMeal {
         meal: &ij::Meal,
         user: &ModelUser,
     ) -> Result<i64, ApiError> {
-        if let Some(id) = sqlx::query_as!(
+        Ok(sqlx::query_as!(
             Id,
-            "SELECT meal_date_id AS id FROM meal_date WHERE date_of_meal::TEXT = $1",
-            meal.date.to_string()
+            "INSERT INTO meal_date(date_of_meal, registered_user_id) VALUES(($1::TEXT)::DATE, $2) ON CONFLICT (date_of_meal) DO SELECT RETURNING meal_date_id AS id",
+            meal.date.to_string(),
+            user.registered_user_id
         )
-        .fetch_optional(&mut **transaction)
+        .fetch_one(&mut **transaction)
         .await?
-        {
-            Ok(id.id)
-        } else {
-            Ok(sqlx::query_as!(Id, "INSERT INTO meal_date(date_of_meal, registered_user_id) VALUES(($1::TEXT)::DATE, $2) RETURNING meal_date_id AS id", meal.date.to_string(), user.registered_user_id).fetch_one(&mut **transaction).await?.id)
-        }
+        .id)
     }
 
     async fn insert_category(
@@ -53,18 +50,15 @@ impl ModelMeal {
         meal: &ij::Meal,
         user: &ModelUser,
     ) -> Result<i64, ApiError> {
-        if let Some(id) = sqlx::query_as!(
+        Ok(sqlx::query_as!(
             Id,
-            "SELECT meal_category_id AS id FROM meal_category WHERE category = upper($1)",
-            &meal.category
+            "INSERT INTO meal_category(category, registered_user_id) VALUES(upper($1), $2) ON CONFLICT (category) DO SELECT RETURNING meal_category_id AS id",
+            &meal.category,
+            user.registered_user_id
         )
-        .fetch_optional(&mut **transaction)
+        .fetch_one(&mut **transaction)
         .await?
-        {
-            Ok(id.id)
-        } else {
-            Ok(sqlx::query_as!(Id, "INSERT INTO meal_category(category, registered_user_id) VALUES(upper($1), $2) RETURNING meal_category_id AS id", &meal.category, user.registered_user_id).fetch_one(&mut ** transaction).await?.id)
-        }
+        .id)
     }
 
     async fn insert_description(
@@ -72,18 +66,15 @@ impl ModelMeal {
         meal: &ij::Meal,
         user: &ModelUser,
     ) -> Result<i64, ApiError> {
-        if let Some(id) = sqlx::query_as!(
+        Ok(sqlx::query_as!(
             Id,
-            "SELECT meal_description_id AS id FROM meal_description WHERE description = $1",
-            &meal.description
+            "INSERT INTO meal_description(description, registered_user_id) VALUES($1, $2) ON CONFLICT (description) DO SELECT RETURNING meal_description_id AS id",
+            &meal.description,
+            user.registered_user_id
         )
-        .fetch_optional(&mut **transaction)
+        .fetch_one(&mut **transaction)
         .await?
-        {
-            Ok(id.id)
-        } else {
-            Ok(sqlx::query_as!(Id, "INSERT INTO meal_description(description, registered_user_id) VALUES($1, $2) RETURNING meal_description_id AS id", &meal.description, user.registered_user_id).fetch_one(&mut ** transaction).await?.id)
-        }
+        .id)
     }
 
     async fn insert_person(
@@ -91,18 +82,15 @@ impl ModelMeal {
         meal: &ij::Meal,
         user: &ModelUser,
     ) -> Result<i64, ApiError> {
-        if let Some(id) = sqlx::query_as!(
+        Ok(sqlx::query_as!(
             Id,
-            "SELECT meal_person_id AS id FROM meal_person WHERE person = $1",
-            meal.person.to_string()
+            "INSERT INTO meal_person(person, registered_user_id) VALUES($1, $2) ON CONFLICT (person) DO SELECT RETURNING meal_person_id AS id",
+            meal.person.to_string(),
+            user.registered_user_id
         )
-        .fetch_optional(&mut **transaction)
+        .fetch_one(&mut **transaction)
         .await?
-        {
-            Ok(id.id)
-        } else {
-            Ok(sqlx::query_as!(Id, "INSERT INTO meal_person(person, registered_user_id) VALUES($1, $2) RETURNING meal_person_id AS id", meal.person.to_string(), user.registered_user_id).fetch_one(&mut **transaction).await?.id)
-        }
+        .id)
     }
 
     async fn insert_photo(
