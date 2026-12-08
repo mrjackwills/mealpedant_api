@@ -1,28 +1,28 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT meal_description_id AS id FROM meal_description WHERE description = $1",
+  "query": "INSERT INTO ip_address(ip) VALUES ($1) ON CONFLICT (ip) DO SELECT RETURNING ip_id",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "id",
+        "name": "ip_id",
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "meal_description",
-            "name": "meal_description_id"
+            "table": "ip_address",
+            "name": "ip_id"
           }
         }
       }
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Inet"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "8302d24f5521c8e0611f3f3e06b40ac1e510f22022ad91472186ed1fc20fc28a"
+  "hash": "432439e9bad8457089418e4967df5a0b73f2e0238f1da78ca6ac902db6ecef74"
 }

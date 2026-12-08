@@ -1,4 +1,4 @@
-use fred::{clients::Pool, interfaces::KeysInterface};
+use fred::{clients::Pool, interfaces::KeysInterface, types::Expiration};
 use std::net::IpAddr;
 
 use axum::{
@@ -11,7 +11,7 @@ use sqlx::{PgPool, Postgres, Transaction, types::ipnetwork::IpNetwork};
 use crate::{
     C,
     api_error::ApiError,
-    database::redis::RedisKey,
+    database::redis::{ONE_DAY_AS_SEC, RedisKey},
     servers::{ApiState, ReqIP, get_user_agent_header},
 };
 
@@ -48,15 +48,23 @@ impl ModelUserAgentIp {
         RedisKey::CacheUseragent(useragent).to_string()
     }
 
+    /// Cache both ids, with the same expiry, so that the cache cannot grow without limit
     async fn insert_cache(&self, redis: &Pool) -> Result<(), ApiError> {
+        let expire = || Some(Expiration::EX(ONE_DAY_AS_SEC));
         redis
-            .set::<(), _, _>(Self::key_ip(self.ip), self.ip_id, None, None, false)
+            .set::<(), _, _>(
+                Self::key_ip(self.ip),
+                self.ip_id,
+                expire(),
+                None,
+                false,
+            )
             .await?;
         Ok(redis
             .set(
                 Self::key_useragent(&self.user_agent),
                 self.user_agent_id,
-                None,
+                expire(),
                 None,
                 false,
             )
@@ -85,57 +93,28 @@ impl ModelUserAgentIp {
     }
 
     /// Have to cast as inet in the query, until sqlx gets updated
-    /// get ip_id
-    async fn get_ip(
-        transaction: &mut Transaction<'_, Postgres>,
-        req: &ReqUserAgentIp,
-    ) -> Result<Option<Ip>, sqlx::Error> {
-        sqlx::query_as!(
-            Ip,
-            "SELECT ip_id from ip_address WHERE ip = $1",
-            IpNetwork::from(req.ip)
-        )
-        .fetch_optional(&mut **transaction)
-        .await
-    }
-
-    /// Have to cast as inet in the query, until sqlx gets updated
-    /// Insert ip into postgres
+    /// Get the ip_id, or insert the ip if it does not exist
     async fn insert_ip(
         transaction: &mut Transaction<'_, Postgres>,
         req: &ReqUserAgentIp,
     ) -> Result<Ip, sqlx::Error> {
         sqlx::query_as!(
             Ip,
-            "INSERT INTO ip_address(ip) VALUES ($1) RETURNING ip_id",
+            "INSERT INTO ip_address(ip) VALUES ($1) ON CONFLICT (ip) DO SELECT RETURNING ip_id",
             IpNetwork::from(req.ip)
         )
         .fetch_one(&mut **transaction)
         .await
     }
 
-    /// get user_agent_id
-    async fn get_user_agent(
-        transaction: &mut Transaction<'_, Postgres>,
-        req: &ReqUserAgentIp,
-    ) -> Result<Option<Useragent>, sqlx::Error> {
-        sqlx::query_as!(
-            Useragent,
-            "SELECT user_agent_id from user_agent WHERE user_agent_string = $1",
-            &req.user_agent
-        )
-        .fetch_optional(&mut **transaction)
-        .await
-    }
-
-    /// Insert useragent into postgres
+    /// Get the user_agent_id, or insert the useragent if it does not exist
     async fn insert_user_agent(
         transaction: &mut Transaction<'_, Postgres>,
         req: &ReqUserAgentIp,
     ) -> Result<Useragent, sqlx::Error> {
         sqlx::query_as!(
             Useragent,
-            "INSERT INTO user_agent(user_agent_string) VALUES ($1) RETURNING user_agent_id",
+            "INSERT INTO user_agent(user_agent_string) VALUES ($1) ON CONFLICT (user_agent_string) DO SELECT RETURNING user_agent_id",
             &req.user_agent
         )
         .fetch_one(&mut **transaction)
@@ -153,14 +132,8 @@ impl ModelUserAgentIp {
         }
 
         let mut transaction = postgres.begin().await?;
-        let ip_id = match Self::get_ip(&mut transaction, req).await? {
-            Some(ip) => ip,
-            _ => Self::insert_ip(&mut transaction, req).await?,
-        };
-        let user_agent_id = match Self::get_user_agent(&mut transaction, req).await? {
-            Some(user_agent) => user_agent,
-            _ => Self::insert_user_agent(&mut transaction, req).await?,
-        };
+        let ip_id = Self::insert_ip(&mut transaction, req).await?;
+        let user_agent_id = Self::insert_user_agent(&mut transaction, req).await?;
         transaction.commit().await?;
 
         let output = Self {
@@ -206,19 +179,6 @@ mod tests {
     };
 
     #[tokio::test]
-    /// Returns None
-    async fn db_postgres_model_ip_useragent_get_ip_transaction() {
-        let test_setup = setup().await;
-        let mut transaction = test_setup.postgres.begin().await.unwrap();
-        let req = TestSetup::gen_req();
-
-        let result = ModelUserAgentIp::get_ip(&mut transaction, &req).await;
-        assert!(result.is_ok());
-        assert!(result.unwrap().is_none());
-        transaction.rollback().await.unwrap();
-    }
-
-    #[tokio::test]
     /// Insert returns Ok(), and ip_id > 0
     async fn db_postgres_model_ip_useragent_insert_ip_transaction() {
         let test_setup = setup().await;
@@ -232,32 +192,22 @@ mod tests {
     }
 
     #[tokio::test]
-    /// Insert ok, and get ok
-    async fn db_postgres_model_ip_useragent_insert_get_ip_transaction() {
-        let test_setup = setup().await;
-        let mut transaction = test_setup.postgres.begin().await.unwrap();
-        let req = TestSetup::gen_req();
-        let result = ModelUserAgentIp::insert_ip(&mut transaction, &req).await;
-        assert!(result.is_ok());
-
-        let result = ModelUserAgentIp::get_ip(&mut transaction, &req).await;
-        assert!(result.is_ok());
-        assert!(result.as_ref().unwrap().is_some());
-        assert!(result.unwrap().unwrap().ip_id > 0);
-
-        transaction.rollback().await.unwrap();
-    }
-
-    #[tokio::test]
-    /// Returns None
-    async fn db_postgres_model_ip_useragent_get_user_agent_transaction() {
+    /// Returns existing row on a second insert, with the same id
+    async fn db_postgres_model_ip_useragent_insert_ip_twice_transaction() {
         let test_setup = setup().await;
         let mut transaction = test_setup.postgres.begin().await.unwrap();
         let req = TestSetup::gen_req();
 
-        let result = ModelUserAgentIp::get_user_agent(&mut transaction, &req).await;
-        assert!(result.is_ok());
-        assert!(result.unwrap().is_none());
+        let first = ModelUserAgentIp::insert_ip(&mut transaction, &req)
+            .await
+            .unwrap();
+        let second = ModelUserAgentIp::insert_ip(&mut transaction, &req)
+            .await
+            .unwrap();
+
+        assert!(first.ip_id > 0);
+        assert_eq!(first.ip_id, second.ip_id);
+
         transaction.rollback().await.unwrap();
     }
 
@@ -275,19 +225,21 @@ mod tests {
     }
 
     #[tokio::test]
-    /// Insert ok, and get ok
-    async fn db_postgres_model_ip_useragent_insert_get_user_agent_transaction() {
+    /// Returns existing row on a second insert, with the same id
+    async fn db_postgres_model_ip_useragent_insert_user_agent_twice_transaction() {
         let test_setup = setup().await;
         let mut transaction = test_setup.postgres.begin().await.unwrap();
         let req = TestSetup::gen_req();
 
-        let result = ModelUserAgentIp::insert_user_agent(&mut transaction, &req).await;
-        assert!(result.is_ok());
+        let first = ModelUserAgentIp::insert_user_agent(&mut transaction, &req)
+            .await
+            .unwrap();
+        let second = ModelUserAgentIp::insert_user_agent(&mut transaction, &req)
+            .await
+            .unwrap();
 
-        let result = ModelUserAgentIp::get_user_agent(&mut transaction, &req).await;
-        assert!(result.is_ok());
-        assert!(result.as_ref().unwrap().is_some());
-        assert!(result.unwrap().unwrap().user_agent_id > 0);
+        assert!(first.user_agent_id > 0);
+        assert_eq!(first.user_agent_id, second.user_agent_id);
 
         transaction.rollback().await.unwrap();
     }
@@ -326,5 +278,30 @@ mod tests {
             .await
             .unwrap();
         assert!(cache.is_some());
+    }
+
+    #[tokio::test]
+    /// Both cache keys have the same ttl
+    async fn db_postgres_model_ip_useragent_cache_ttl() {
+        let test_setup = setup().await;
+        let req = TestSetup::gen_req();
+
+        let result = ModelUserAgentIp::get(&test_setup.postgres, &test_setup.redis, &req).await;
+        assert!(result.is_ok());
+
+        let ip_ttl: i64 = test_setup
+            .redis
+            .ttl(ModelUserAgentIp::key_ip(req.ip))
+            .await
+            .unwrap();
+        let user_agent_ttl: i64 = test_setup
+            .redis
+            .ttl(ModelUserAgentIp::key_useragent(&req.user_agent))
+            .await
+            .unwrap();
+
+        assert!(ip_ttl > 0);
+        assert_eq!(ip_ttl, user_agent_ttl);
+        assert!(ip_ttl <= ONE_DAY_AS_SEC);
     }
 }

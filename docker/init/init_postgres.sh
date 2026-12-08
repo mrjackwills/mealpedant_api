@@ -16,7 +16,7 @@ create_user() {
 
 # Create db from .sql file, requires other data (*.csv etc) to read to build
 bootstrap_from_sql_file() {
-	psql -U "${POSTGRES_USER}" -d "${POSTGRES_USER}" -f /init/init_db.sql
+	psql -v ON_ERROR_STOP=1 -U "${POSTGRES_USER}" -d "${POSTGRES_USER}" -f /init/init_db.sql
 }
 
 restore_pg_dump() {

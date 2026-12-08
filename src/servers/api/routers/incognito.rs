@@ -22,6 +22,7 @@ use crate::{
         Outgoing,
         api::{ApiRouter, ApiState},
         authentication::{authenticate_signin, authenticate_token, not_authenticated},
+        cookie_domain,
         deserializer::IncomingDeserializer,
         get_cookie_ulid, ij,
         oj::{self, MealInfo},
@@ -201,14 +202,13 @@ impl IncognitoRouter {
 
                 let password_hash = ArgonHash::new(C!(body.password)).await?;
 
-                tokio::try_join!(
-                    ModelUser::update_password(
-                        &state.postgres,
-                        reset_user.registered_user_id,
-                        password_hash
-                    ),
-                    ModelPasswordReset::consume(&state.postgres, reset_user.password_reset_id)
-                )?;
+                ModelPasswordReset::consume_and_set_password(
+                    &state.postgres,
+                    reset_user.password_reset_id,
+                    reset_user.registered_user_id,
+                    &password_hash,
+                )
+                .await?;
 
                 Email::new(
                     &reset_user.full_name,
@@ -382,9 +382,8 @@ impl IncognitoRouter {
 
                 let mut cookie = Cookie::new(C!(state.cookie_name), ulid.to_string());
 
-                // TODO refactor this, I'm not a fan, what happens in the prefix isn't www?
-                if let Some(host) = state.domain.host_str() {
-                    cookie.set_domain(host.strip_prefix("www").unwrap_or(host).to_owned());
+                if let Some(domain) = cookie_domain(&state.domain) {
+                    cookie.set_domain(domain);
                 }
                 cookie.set_path("/");
                 cookie.set_secure(state.run_mode.is_production());
@@ -480,6 +479,7 @@ mod tests {
         Response, TEST_EMAIL, TEST_PASSWORD, TEST_PASSWORD_HASH, TestSetup, base_url, get_keys,
         start_both_servers,
     };
+    use crate::servers::cookie_domain;
     use crate::servers::deserializer::IncomingDeserializer;
     use crate::{C, S, sleep, tmp_file};
 
@@ -1712,12 +1712,8 @@ mod tests {
 
         // The Domain attribute must be the apex host of the configured origin,
         // i.e. any leading "www." is stripped
-        let expected_host = test_setup
-            .app_env
-            .fully_qualified_domain
-            .host_str()
-            .map(|h| h.strip_prefix("www.").unwrap_or(h));
-        assert_eq!(domain, expected_host);
+        let expected_host = cookie_domain(&test_setup.app_env.fully_qualified_domain);
+        assert_eq!(domain, expected_host.as_deref());
     }
 
     #[tokio::test]
@@ -1740,21 +1736,13 @@ mod tests {
         assert!(cookie.is_some());
 
         let cookie = cookie.unwrap();
-        let hosted_domain = test_setup
-            .app_env
-            .fully_qualified_domain
-            .host_str()
-            .unwrap();
-        let expected_domain = hosted_domain.strip_prefix("www.").unwrap_or(hosted_domain);
-        assert!(
-            cookie.to_str().unwrap().contains(
-                format!(
-                    "HttpOnly; SameSite=Strict; Path=/; Domain={}; Max-Age=21600",
-                    expected_domain
-                )
-                .as_str()
-            )
-        );
+        let expected_domain = cookie_domain(&test_setup.app_env.fully_qualified_domain);
+        let mut expected_cookie = String::from("HttpOnly; SameSite=Strict; Path=/");
+        if let Some(domain) = expected_domain {
+            expected_cookie.push_str(&format!("; Domain={domain}"));
+        }
+        expected_cookie.push_str("; Max-Age=21600");
+        assert!(cookie.to_str().unwrap().contains(&expected_cookie));
 
         // Assert session in db
         let session_vec = get_keys(&test_setup.redis, "session::*").await;

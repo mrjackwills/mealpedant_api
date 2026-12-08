@@ -440,10 +440,10 @@ impl IncomingDeserializer {
 #[cfg(test)]
 #[expect(clippy::pedantic, clippy::unwrap_used)]
 mod tests {
+    use rand::RngExt;
+    use rand::distr::Alphanumeric;
     use serde::de::value::{Error as ValueError, SeqDeserializer, StringDeserializer};
     use serde::de::{IntoDeserializer, value::I64Deserializer};
-
-    use rand::{Rng, distributions::Alphanumeric};
 
     use crate::helpers::gen_random_hex;
     use crate::servers::api_tests::{ANON_EMAIL, TEST_EMAIL};
@@ -452,7 +452,7 @@ mod tests {
     use super::*;
 
     fn ran_s(x: usize) -> String {
-        rand::thread_rng()
+        rand::rng()
             .sample_iter(&Alphanumeric)
             .take(x)
             .map(char::from)
@@ -460,23 +460,23 @@ mod tests {
     }
 
     fn ran_n() -> i64 {
-        rand::thread_rng().gen_range(0..2500)
+        rand::rng().random_range(0..2500)
     }
 
     fn ran_token(backup: bool) -> String {
         if backup {
             let charset = b"abcdef0123456789";
             let token_len = 16;
-            let mut rng = rand::thread_rng();
+            let mut rng = rand::rng();
 
             (0..token_len)
                 .map(|_| {
-                    let idx = rng.gen_range(0..charset.len());
+                    let idx = rng.random_range(0..charset.len());
                     charset[idx] as char
                 })
                 .collect()
         } else {
-            let digit = || rand::thread_rng().gen_range(0..=9);
+            let digit = || rand::rng().random_range(0..=9);
             format!(
                 "{}{}{}{}{}{}",
                 digit(),
@@ -658,6 +658,21 @@ mod tests {
     }
 
     #[test]
+    /// A multi-byte name must not panic. See fixes.1.md F-02.
+    fn incoming_serializer_photo_name_multibyte_no_panic() {
+        let test = |name: String| {
+            let deserializer: StringDeserializer<ValueError> = name.into_deserializer();
+            let result = IncomingDeserializer::photo_name_hex(deserializer);
+            assert!(result.is_err());
+            assert_eq!(result.unwrap_err().to_string(), "photo_name");
+        };
+
+        // Byte 26 falls inside the two-byte char without the ASCII guard.
+        test(format!("{}é00.jpg", "a".repeat(25)));
+        test(format!("{}é01.webp", "a".repeat(25)));
+    }
+
+    #[test]
     fn incoming_serializer_backup_name_invalid() {
         let test = |name: String| {
             let deserializer: StringDeserializer<ValueError> = name.into_deserializer();
@@ -814,7 +829,7 @@ mod tests {
             assert!(result.is_err());
             assert_eq!(result.unwrap_err().to_string(), "limit");
         };
-        let p = || rand::thread_rng().gen_range(256..455);
+        let p = || rand::rng().random_range(256..455);
         test(format!("{}.{}.{}.{}", p(), p(), p(), p()));
 
         test(S!("email@email"));
@@ -836,7 +851,7 @@ mod tests {
                 LimitKey::Ip(i) => assert_eq!(i.to_string(), x),
             }
         };
-        let p = || rand::thread_rng().gen_range(0..255);
+        let p = || rand::rng().random_range(0..255);
 
         test(S!("email@email.com"));
         test(S!("email@email.com").to_uppercase());

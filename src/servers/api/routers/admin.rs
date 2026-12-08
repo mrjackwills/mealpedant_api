@@ -565,7 +565,7 @@ mod tests {
         interfaces::{HashesInterface, SetsInterface},
         prelude::KeysInterface,
     };
-    use rand::{seq::SliceRandom, thread_rng};
+    use rand::seq::SliceRandom;
     use regex::Regex;
     use reqwest::StatusCode;
     use std::{
@@ -2560,7 +2560,7 @@ mod tests {
         assert!(result.is_array());
 
         let mut result = result.as_array().unwrap().clone();
-        result.shuffle(&mut thread_rng());
+        result.shuffle(&mut rand::rng());
 
         let date_regex = Regex::new(r"^\d{4}-\d{2}-\d{2}$").unwrap();
 
@@ -2838,7 +2838,7 @@ mod tests {
             .await
             .unwrap();
 
-        active_photos.shuffle(&mut thread_rng());
+        active_photos.shuffle(&mut rand::rng());
 
         for i in active_photos.iter().take(4) {
             let url = format!(

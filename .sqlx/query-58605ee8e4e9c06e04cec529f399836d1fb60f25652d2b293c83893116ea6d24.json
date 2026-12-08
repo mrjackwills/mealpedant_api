@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT meal_date_id AS id FROM meal_date WHERE date_of_meal::TEXT = $1",
+  "query": "INSERT INTO meal_date(date_of_meal, registered_user_id) VALUES(($1::TEXT)::DATE, $2) ON CONFLICT (date_of_meal) DO SELECT RETURNING meal_date_id AS id",
   "describe": {
     "columns": [
       {
@@ -17,12 +17,13 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Text",
+        "Int8"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "d15a2abaf143db2628d01a111c4472344c37d52b6e92b64d95e6d9d9dfe046c8"
+  "hash": "58605ee8e4e9c06e04cec529f399836d1fb60f25652d2b293c83893116ea6d24"
 }
