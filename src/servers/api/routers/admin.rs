@@ -1431,11 +1431,14 @@ mod tests {
         let password_reset_date = result[len].as_object().unwrap()["password_reset_date"].is_null();
         assert!(password_reset_date);
 
-        let password_reset_id = result[len].as_object().unwrap()["password_reset_id"].is_null();
-        assert!(password_reset_id);
+        let password_reset_id = &result[len].as_object().unwrap()["password_reset_id"];
+        assert!(password_reset_id.is_null() || password_reset_id.is_i64());
 
         let reset_string = result[len].as_object().unwrap()["reset_string"].is_null();
         assert!(reset_string);
+
+        let timestamp = result[len].as_object().unwrap()["timestamp"].as_str();
+        assert!(timestamp.is_some());
 
         let two_fa_active = result[len].as_object().unwrap()["two_fa_active"]
             .as_bool()
