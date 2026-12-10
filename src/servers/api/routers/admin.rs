@@ -2076,7 +2076,16 @@ mod tests {
         let result = result.json::<Response>().await.unwrap().response;
 
         assert!(result.is_array());
-        let result = result.as_array().unwrap()[0].as_object().unwrap();
+        let result = result.as_array().unwrap();
+        assert!(result[0].get("current").unwrap().is_boolean());
+        assert_eq!(
+            result
+                .iter()
+                .filter(|session| session.get("current").and_then(|i| i.as_bool()) == Some(true))
+                .count(),
+            1
+        );
+        let result = result[0].as_object().unwrap();
         assert!(result.get("end_date").is_some());
         assert!(result.get("ip").is_some());
         assert!(result.get("login_date").is_some());
