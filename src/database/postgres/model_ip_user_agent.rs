@@ -52,13 +52,7 @@ impl ModelUserAgentIp {
     async fn insert_cache(&self, redis: &Pool) -> Result<(), ApiError> {
         let expire = || Some(Expiration::EX(ONE_DAY_AS_SEC));
         redis
-            .set::<(), _, _>(
-                Self::key_ip(self.ip),
-                self.ip_id,
-                expire(),
-                None,
-                false,
-            )
+            .set::<(), _, _>(Self::key_ip(self.ip), self.ip_id, expire(), None, false)
             .await?;
         Ok(redis
             .set(
