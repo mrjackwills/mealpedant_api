@@ -2288,6 +2288,72 @@ mod tests {
         assert!(result.len() == 1);
     }
 
+    #[tokio::test]
+    /// Authenticated admin user able to list and delete a IPv6 rate limit
+    async fn api_router_admin_session_limit_delete_ip_v6() {
+        let mut test_setup = start_both_servers().await;
+        let authed_cookie = test_setup.authed_user_cookie().await;
+        test_setup.make_user_admin().await;
+
+        let ip_v6 = "2001:db8::1";
+        test_setup
+            .redis
+            .set::<(), _, _>(format!("ratelimit::ip::{ip_v6}"), 3, None, None, false)
+            .await
+            .unwrap();
+
+        let url = format!("{}/admin/limit", base_url(&test_setup.app_env),);
+        let client = reqwest::Client::new();
+
+        let result = client
+            .get(&url)
+            .header("cookie", &authed_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
+        let result = result.json::<Response>().await.unwrap().response;
+        assert!(result.is_array());
+        let index = result
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|i| i.get("key").and_then(|key| key.as_str()) == Some(ip_v6));
+        assert!(index.is_some());
+        assert_eq!(
+            result.as_array().unwrap()[index.unwrap()]
+                .get("points")
+                .unwrap()
+                .as_u64()
+                .unwrap(),
+            3
+        );
+
+        let body = HashMap::from([("key", ip_v6)]);
+        let result = client
+            .delete(&url)
+            .json(&body)
+            .header("cookie", &authed_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
+
+        let result = client
+            .get(&url)
+            .header("cookie", &authed_cookie)
+            .send()
+            .await
+            .unwrap();
+        let result = result.json::<Response>().await.unwrap().response;
+        let index = result
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|i| i.get("key").and_then(|key| key.as_str()) == Some(ip_v6));
+        assert!(index.is_none());
+    }
+
     // EMAIL
     #[tokio::test]
     /// Unauthenticated user unable to [GET, POST] "/email" route

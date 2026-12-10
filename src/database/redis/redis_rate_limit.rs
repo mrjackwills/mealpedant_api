@@ -19,6 +19,11 @@ impl RateLimit {
         RedisKey::RateLimitEmail(email).to_string()
     }
 
+    /// Keep the value after the second separator, including any later `::`
+    fn key_value(key: &str) -> String {
+        key.splitn(3, "::").nth(2).unwrap_or_default().to_owned()
+    }
+
     /// Check an incoming request to see if it is ratelimited or not
     pub async fn check(redis: &Pool, ip: IpAddr, ulid: Option<Ulid>) -> Result<(), ApiError> {
         let (limits, key) = if let Some(ulid) = ulid
@@ -61,7 +66,7 @@ impl RateLimit {
                 for i in page {
                     let key = i.as_str().unwrap_or_default().to_owned();
                     let points = redis.get(&key).await?;
-                    let key = key.split("::").skip(2).take(1).collect::<String>();
+                    let key = Self::key_value(&key);
                     output.push(Limit { key, points });
                 }
             }
@@ -79,5 +84,24 @@ impl RateLimit {
 
         redis.del::<(), _>(key.clone()).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RateLimit;
+
+    #[test]
+    fn key_value_keeps_the_full_value() {
+        assert_eq!(
+            RateLimit::key_value("ratelimit::ip::127.0.0.1"),
+            "127.0.0.1"
+        );
+        assert_eq!(
+            RateLimit::key_value("ratelimit::ip::2001:db8::1"),
+            "2001:db8::1"
+        );
+        assert_eq!(RateLimit::key_value("ratelimit::email::a@b.com"), "a@b.com");
+        assert_eq!(RateLimit::key_value(""), "");
     }
 }
