@@ -40,6 +40,14 @@ pub fn gen_random_hex(output_len: u8) -> String {
         .collect::<String>()
 }
 
+/// Sleep for a random about of time from min to max ms
+pub async fn random_sleep(min_ms: u64, max_ms: u64) {
+    tokio::time::sleep(std::time::Duration::from_millis(rand::random_range(
+        min_ms..=max_ms,
+    )))
+    .await;
+}
+
 /// Check if two byte arrays match, rather than ==
 pub fn xor(input_1: &[u8], input_2: &[u8]) -> bool {
     if input_1.len() != input_2.len() {

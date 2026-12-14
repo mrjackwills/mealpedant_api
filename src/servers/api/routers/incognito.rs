@@ -4,7 +4,7 @@ use axum_extra::extract::{
 };
 use cookie::time::Duration;
 use sqlx::PgPool;
-use std::fmt;
+use std::{fmt, time::Instant};
 use ulid::Ulid;
 
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
     },
     define_routes,
     emailer::{Email, EmailTemplate},
-    helpers::{self, calc_uptime, gen_random_hex, xor},
+    helpers::{self, calc_uptime, gen_random_hex, random_sleep, xor},
     servers::{
         Outgoing,
         api::{ApiRouter, ApiState},
@@ -279,130 +279,149 @@ impl IncognitoRouter {
         }
     }
 
+    /// Wait so that the total time since `start` lands in 750..=1500 ms.
+    /// Do not wait if `start` is already older than 1500 ms.
+    async fn signin_wait(start: Instant) {
+        let el = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if el < 1500 {
+            random_sleep(750u64.saturating_sub(el), 1500 - el).await;
+        }
+    }
+
+    /// Add an invalid sign attempt in db, and add a random wait
     async fn invalid_signin(
         postgres: &PgPool,
         registered_user_id: i64,
         useragent_ip: ModelUserAgentIp,
+        start: Instant,
     ) -> Result<ApiError, ApiError> {
         ModelLogin::insert(postgres, registered_user_id, useragent_ip, false, None).await?;
+        Self::signin_wait(start).await;
         Ok(ApiError::Authorization)
     }
 
     // this is where one needs to check password, token, create session, create cookie,
     // Redirect to /user, so can get user object?
+    // #[axum::debug_handler]
     async fn signin_post(
         State(state): State<ApiState>,
         useragent_ip: ModelUserAgentIp,
         jar: PrivateCookieJar,
         ij::IncomingJson(body): ij::IncomingJson<ij::Signin>,
     ) -> Result<impl IntoResponse, ApiError> {
+        let start = std::time::Instant::now();
+
         // If front end and back end out of sync, and front end user has an api cookie, but not front-end authed, delete server cookie api session
         if let Some(ulid) = get_cookie_ulid(&state, &jar) {
             RedisSession::delete(&state.redis, &ulid).await?;
         }
 
-        match ModelUser::get(&state.postgres, &body.email).await? {
-            Some(user) => {
-                // Email user that account is blocked
-                if user.login_attempt_number == 19 {
-                    Email::new(
-                        &user.full_name,
-                        &user.email,
-                        EmailTemplate::AccountLocked,
-                        &state.email_env,
-                    )
-                    .send();
-                }
+        let Some(user) = ModelUser::get(&state.postgres, &body.email).await? else {
+            Self::signin_wait(start).await;
+            return Err(ApiError::Authorization);
+        };
+        // Email user that account is blocked
+        if user.login_attempt_number == 19 {
+            Email::new(
+                &user.full_name,
+                &user.email,
+                EmailTemplate::AccountLocked,
+                &state.email_env,
+            )
+            .send();
+        }
 
-                // Don't allow blocked accounts to even try to authenticate
-                if user.login_attempt_number >= 19 {
-                    return Err(Self::invalid_signin(
-                        &state.postgres,
-                        user.registered_user_id,
-                        useragent_ip,
-                    )
-                    .await?);
-                }
+        // Don't allow blocked accounts to even try to authenticate
+        if user.login_attempt_number >= 19 {
+            return Err(Self::invalid_signin(
+                &state.postgres,
+                user.registered_user_id,
+                useragent_ip,
+                start,
+            )
+            .await?);
+        }
 
-                // If twofa token required, but not sent, 202 response - as long as password is valid
-                if user.two_fa_secret.is_some() && body.token.is_none() {
-                    if crate::argon::verify_password(&body.password, user.get_password_hash())
-                        .await?
-                    {
-                        ModelLogin::insert(
-                            &state.postgres,
-                            user.registered_user_id,
-                            useragent_ip,
-                            false,
-                            None,
-                        )
-                        .await?;
-                        // So that the function return type can be strict
-                        // need to included two_backup as a bool
-                        return Ok((
-                            axum::http::StatusCode::ACCEPTED,
-                            oj::OutgoingJson::new(oj::SigninAccepted {
-                                two_fa_backup: user.two_fa_backup_count > 0,
-                            }),
-                        )
-                            .into_response());
-                    }
-                    return Err(Self::invalid_signin(
-                        &state.postgres,
-                        user.registered_user_id,
-                        useragent_ip,
-                    )
-                    .await?);
-                }
-
-                if !authenticate_signin(&user, &body.password, body.token, &state.postgres).await? {
-                    return Err(Self::invalid_signin(
-                        &state.postgres,
-                        user.registered_user_id,
-                        useragent_ip,
-                    )
-                    .await?);
-                }
-
-                let ulid = Ulid::generate();
+        // If twofa token required, but not sent, 202 response - as long as password is valid
+        if user.two_fa_secret.is_some() && body.token.is_none() {
+            if crate::argon::verify_password(&body.password, user.get_password_hash()).await? {
                 ModelLogin::insert(
                     &state.postgres,
                     user.registered_user_id,
                     useragent_ip,
-                    true,
-                    Some(ulid),
+                    false,
+                    None,
                 )
                 .await?;
-
-                let ttl = if body.remember {
-                    Duration::days(7 * 4 * 6)
-                } else {
-                    Duration::hours(6)
-                };
-
-                let mut cookie = Cookie::new(C!(state.cookie_name), ulid.to_string());
-
-                if let Some(domain) = cookie_domain(&state.domain) {
-                    cookie.set_domain(domain);
-                }
-                cookie.set_path("/");
-                cookie.set_secure(state.run_mode.is_production());
-                cookie.set_same_site(SameSite::Strict);
-                cookie.set_http_only(true);
-                cookie.set_max_age(ttl);
-
-                RedisSession::new(user.registered_user_id, &user.email)
-                    .insert(&state.redis, ttl, ulid)
-                    .await?;
-                Ok(jar.add(cookie).into_response())
+                // So that the function return type can be strict
+                // need to included two_backup as a bool
+                return Ok((
+                    axum::http::StatusCode::ACCEPTED,
+                    oj::OutgoingJson::new(oj::SigninAccepted {
+                        two_fa_backup: user.two_fa_backup_count > 0,
+                    }),
+                )
+                    .into_response());
             }
-            _ => {
-                // No known user
-                // Add an artificial delay? Of between 500ms and 1500ms?
-                Err(ApiError::Authorization)
-            }
+            return Err(Self::invalid_signin(
+                &state.postgres,
+                user.registered_user_id,
+                useragent_ip,
+                start,
+            )
+            .await?);
         }
+
+        if !authenticate_signin(&user, &body.password, body.token, &state.postgres).await? {
+            return Err(Self::invalid_signin(
+                &state.postgres,
+                user.registered_user_id,
+                useragent_ip,
+                start,
+            )
+            .await?);
+        }
+
+        let ulid = Ulid::generate();
+        ModelLogin::insert(
+            &state.postgres,
+            user.registered_user_id,
+            useragent_ip,
+            true,
+            Some(ulid),
+        )
+        .await?;
+
+        let ttl = if body.remember {
+            Duration::days(7 * 4 * 6)
+        } else {
+            Duration::hours(6)
+        };
+
+        let mut cookie = Cookie::new(C!(state.cookie_name), ulid.to_string());
+
+        if let Some(domain) = cookie_domain(&state.domain) {
+            cookie.set_domain(domain);
+        }
+        cookie.set_path("/");
+        cookie.set_secure(state.run_mode.is_production());
+        cookie.set_same_site(SameSite::Strict);
+        cookie.set_http_only(true);
+        cookie.set_max_age(ttl);
+
+        RedisSession::new(user.registered_user_id, &user.email)
+            .insert(&state.redis, ttl, ulid)
+            .await?;
+        Ok(jar.add(cookie).into_response())
     }
+
+    // _ => {
+    // random_sleep(750, 1500).await;
+    // No known user
+    // Add an artificial delay? Of between 500ms and 1500ms?
+    // random_sleep(750, 1500).await
+    // if wrong, sleep for some period of time?
+    // }
 
     async fn register_post(
         State(state): State<ApiState>,
