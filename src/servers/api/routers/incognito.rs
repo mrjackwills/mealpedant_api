@@ -345,14 +345,6 @@ impl IncognitoRouter {
         // If twofa token required, but not sent, 202 response - as long as password is valid
         if user.two_fa_secret.is_some() && body.token.is_none() {
             if crate::argon::verify_password(&body.password, user.get_password_hash()).await? {
-                ModelLogin::insert(
-                    &state.postgres,
-                    user.registered_user_id,
-                    useragent_ip,
-                    false,
-                    None,
-                )
-                .await?;
                 // So that the function return type can be strict
                 // need to included two_backup as a bool
                 return Ok((
@@ -1561,9 +1553,38 @@ mod tests {
 
         assert_eq!(result["two_fa_backup"], false);
 
-        // Login count should increase on a 202 response
+        // A valid password without a token must not increase the login attempt count
         let login_count = ModelLogin::get(&test_setup.postgres, user.registered_user_id).await;
-        assert_eq!(login_count.unwrap().unwrap().login_attempt_number, 1);
+        assert!(login_count.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    /// Repeated abandoned 2FA prompts must not lock the account
+    async fn api_router_incognito_signin_post_19_abandoned_two_fa_no_lock() {
+        let mut test_setup = start_both_servers().await;
+        test_setup.insert_test_user().await;
+        test_setup.insert_two_fa().await;
+        let client = reqwest::Client::new();
+        let user = test_setup.get_model_user().await.unwrap();
+
+        let url = format!("{}/incognito/signin", base_url(&test_setup.app_env));
+        let body = TestSetup::gen_signin_body(None, None, None, None);
+
+        for _ in 0..19 {
+            let result = client.post(&url).json(&body).send().await.unwrap();
+            assert_eq!(result.status(), StatusCode::ACCEPTED);
+        }
+
+        let login_count = ModelLogin::get(&test_setup.postgres, user.registered_user_id).await;
+        assert!(login_count.unwrap().is_none());
+
+        let user = test_setup.get_model_user().await.unwrap();
+        assert_eq!(user.login_attempt_number, 0);
+
+        let valid_token = test_setup.get_valid_token();
+        let body = TestSetup::gen_signin_body(None, None, Some(valid_token), None);
+        let result = client.post(&url).json(&body).send().await.unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
     }
 
     #[tokio::test]
