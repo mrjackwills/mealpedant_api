@@ -46,10 +46,7 @@ SELECT
     ru.email,
     ru.active,
     ru.timestamp :: text,
-    CASE
-        WHEN la.login_attempt_number IS NULL THEN 0
-        ELSE la.login_attempt_number
-    END,
+    COALESCE(la.login_attempt_number, 0) AS login_attempt_number,
     ip.ip AS user_creation_ip,
     pr.password_reset_id,
     pr.reset_string,
