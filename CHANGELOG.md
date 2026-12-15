@@ -19,7 +19,7 @@
 + clean up partial photo saves, [31e36f245c17f58fc1c7dbf0036a878e767cdaea]
 + cookie Domain parsing, [5fe08906b7fe20e557610822e5766898c9ab3f1a]
 + cookie stripping, [7469ce3af040435e5765f2b471e346ce965e68bb]
-+ date deserialize only allow hypens & no dates in the future, [bda4efbce734ff992739f8c26fd6eed7b814a6a5]
++ date deserialize only allow hyphens & no dates in the future, [bda4efbce734ff992739f8c26fd6eed7b814a6a5]
 + init_db errors, [a4247b754a19bfd87c909f71dddf99bb603f6b43]
 + invalid login query logic when no 2fa, [94f6e1310a9e4aa9a2ba00ec0ad32fbb017a59a3]
 + ipv6 ratelimit fix, [4b1ba7ac1f7fc23207cd71cb05108f9aaac4a692]
