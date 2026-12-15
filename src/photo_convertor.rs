@@ -82,7 +82,7 @@ pub struct Photo {
 
 impl PhotoConvertor {
     /// Write bytes to disk, create dir if doesn't exist
-    async fn write_to_disk(filepath: PathBuf, data: &[u8]) -> Result<(), ApiError> {
+    async fn write_to_disk(filepath: &std::path::Path, data: &[u8]) -> Result<(), ApiError> {
         if let Some(dir) = filepath.parent() {
             tokio::fs::create_dir_all(dir).await?;
         }
@@ -96,14 +96,32 @@ impl PhotoConvertor {
     /// 32/33 chars include .jpg/.webp, first 26 is a ulid, then 1/0 depending on person, then is 1/0 depending if original, finally .jpg for original and .webp for converted
     /// [ulid:26][Dave/Jack][Original,Converted].[jpg/webp]
     /// [ulid:26][0/1]      [0/1]               .[jpg/webp]
-    fn generate_name(name: &str, original: bool) -> String {
-        format!(
+    fn generate_name(name: &str, original: bool) -> Result<String, ApiError> {
+        let person = match name {
+            "D" => 0,
+            "J" => 1,
+            _ => return Err(ApiError::InvalidValue(S!("Invalid person"))),
+        };
+        Ok(format!(
             "{ulid}{person}{variant}.{file_type}",
             ulid = ulid::Ulid::generate().to_string().to_lowercase(),
-            person = i8::from(name != "D"),
             variant = i8::from(!original),
             file_type = if original { "jpg" } else { "webp" }
-        )
+        ))
+    }
+
+    /// Remove a saved file, and then remove its parent directory if empty
+    async fn remove_saved_file(filepath: &std::path::Path) {
+        match tokio::fs::remove_file(filepath).await {
+            Ok(()) => {
+                if let Some(parent) = filepath.parent() {
+                    let _ = tokio::fs::remove_dir(parent).await;
+                }
+            }
+            Err(e) => {
+                tracing::error!(%e, "unable to remove photo file");
+            }
+        }
     }
 
     /// Generate location for file, takes the file name, and creates a two deep nested folder based on first 6 chars
@@ -126,8 +144,8 @@ impl PhotoConvertor {
         original_photo: Photo,
         photo_env: &PhotoLocationEnv,
     ) -> Result<Self, ApiError> {
-        let original_file_name = Self::generate_name(&original_photo.file_name, true);
-        let converted_file_name = Self::generate_name(&original_photo.file_name, false);
+        let original_file_name = Self::generate_name(&original_photo.file_name, true)?;
+        let converted_file_name = Self::generate_name(&original_photo.file_name, false)?;
 
         let original_bytes = original_photo.data.as_bytes().to_vec();
 
@@ -156,17 +174,21 @@ impl PhotoConvertor {
         })
         .await??;
 
-        tokio::try_join!(
-            Self::write_to_disk(
-                Self::generate_full_path(&photo_env.original, &original_file_name),
-                original_photo.data.as_bytes()
-            ),
-            Self::write_to_disk(
-                Self::generate_full_path(&photo_env.converted, &converted_file_name),
-                &converted_bytes,
-            )
-        )
-        .map_err(|_| ApiError::Internal(S!("Unable to save image")))?;
+        let original_path = Self::generate_full_path(&photo_env.original, &original_file_name);
+        let converted_path = Self::generate_full_path(&photo_env.converted, &converted_file_name);
+
+        Self::write_to_disk(&original_path, original_photo.data.as_bytes())
+            .await
+            .map_err(|e| {
+                tracing::error!(%e, "unable to save original photo");
+                ApiError::Internal(S!("Unable to save image"))
+            })?;
+
+        if let Err(e) = Self::write_to_disk(&converted_path, &converted_bytes).await {
+            tracing::error!(%e, "unable to save converted file");
+            Self::remove_saved_file(&original_path).await;
+            return Err(ApiError::Internal(S!("Unable to save image")));
+        }
 
         Ok(Self {
             original: original_file_name,
@@ -179,6 +201,15 @@ impl PhotoConvertor {
 #[cfg(test)]
 mod tests {
     use super::PhotoConvertor;
+
+    #[test]
+    fn generate_name_rejects_invalid_person() {
+        assert!(PhotoConvertor::generate_name("D", true).is_ok());
+        assert!(PhotoConvertor::generate_name("J", false).is_ok());
+        assert!(PhotoConvertor::generate_name("d", true).is_err());
+        assert!(PhotoConvertor::generate_name("X", false).is_err());
+        assert!(PhotoConvertor::generate_name("", true).is_err());
+    }
 
     #[test]
     fn watermark_origin_clamps_to_zero() {
