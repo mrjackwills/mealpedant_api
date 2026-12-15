@@ -51,13 +51,31 @@ impl MealRouter {
         user: ModelUser,
         ij::IncomingJson(body): ij::IncomingJson<ij::MealPatch>,
     ) -> Result<axum::http::StatusCode, ApiError> {
-        match ModelMeal::get_by_date_person(&state.postgres, &body.meal.person, body.original_date)
-            .await?
+        match ModelMeal::get_by_date_person(
+            &state.postgres,
+            &body.original_person,
+            body.original_date,
+        )
+        .await?
         {
             // TODO need to delete image here
             Some(original_meal) => {
                 if ij::Meal::from_model(&original_meal)? == body.meal {
                     return Err(ApiError::InvalidValue(S!("no changes")));
+                }
+                if (body.original_person != body.meal.person
+                    || body.original_date != body.meal.date)
+                    && ModelMeal::get_by_date_person(
+                        &state.postgres,
+                        &body.meal.person,
+                        body.meal.date,
+                    )
+                    .await?
+                    .is_some()
+                {
+                    return Err(ApiError::InvalidValue(S!(
+                        "Meal already exists on date and person given"
+                    )));
                 }
                 ModelMeal::update(&state.postgres, &body.meal, &user, &original_meal).await?;
                 MealResponse::cache_delete(&state.redis).await?;
@@ -396,6 +414,7 @@ mod tests {
 
         let body = TestBodyMealPatch {
             original_date: C!(body.date),
+            original_person: C!(body.person),
             meal: body,
         };
 
@@ -449,6 +468,7 @@ mod tests {
 
         let new_body = TestBodyMealPatch {
             original_date: C!(body.date),
+            original_person: C!(body.person),
             meal: new_meal,
         };
 

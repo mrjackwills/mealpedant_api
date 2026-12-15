@@ -410,6 +410,8 @@ pub mod ij {
     pub struct MealPatch {
         #[serde(deserialize_with = "is::date")]
         pub original_date: Date,
+        #[serde(deserialize_with = "is::person")]
+        pub original_person: Person,
         pub meal: Meal,
     }
 

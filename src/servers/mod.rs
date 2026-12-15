@@ -373,6 +373,7 @@ pub mod api_tests {
     #[derive(Serialize, Deserialize, Debug, Clone)]
     pub struct TestBodyMealPatch {
         pub original_date: String,
+        pub original_person: String,
         pub meal: TestBodyMeal,
     }
 
