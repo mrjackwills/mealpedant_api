@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 
 use blake3::Hash;
 use fred::{
@@ -338,24 +338,30 @@ impl MealInfo {
         if let Some(cache) = Self::cache_get(redis, both).await? {
             Ok(cache)
         } else {
-            let mut date_meals: Vec<DateMeal> = vec![];
+            let mut meals_by_date: HashMap<String, DateMeal> = HashMap::new();
 
             for i in ModelDateMeal::get_all(postgres, both)
                 .await?
                 .into_iter()
                 .map(DateMeal::from)
             {
-                if let Some(given) = date_meals.iter_mut().find(|x| x.date == i.date) {
-                    if let Some(j) = i.Jack {
-                        given.Jack = Some(j);
+                match meals_by_date.entry(i.date.clone()) {
+                    Entry::Occupied(mut entry) => {
+                        let given = entry.get_mut();
+                        if let Some(j) = i.Jack {
+                            given.Jack = Some(j);
+                        }
+                        if let Some(d) = i.Dave {
+                            given.Dave = Some(d);
+                        }
                     }
-                    if let Some(d) = i.Dave {
-                        given.Dave = Some(d);
+                    Entry::Vacant(entry) => {
+                        entry.insert(i);
                     }
-                } else {
-                    date_meals.push(i);
                 }
             }
+            let mut date_meals = meals_by_date.into_values().collect::<Vec<DateMeal>>();
+            date_meals.sort_by(|a, b| b.date.cmp(&a.date));
             let meal_descriptions = MealInfo {
                 meal_descriptions: MealDescription::get(postgres, both).await?,
                 meal_categories: MealCategory::get(postgres, both).await?,

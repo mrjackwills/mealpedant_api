@@ -500,7 +500,6 @@ mod tests {
     use reqwest::StatusCode;
     use sqlx::PgPool;
     use std::collections::HashMap;
-    use std::hash::RandomState;
 
     /// Send a request to insert a password_reset
     async fn request_reset(app_env: &AppEnv, postgres: &PgPool) -> String {
