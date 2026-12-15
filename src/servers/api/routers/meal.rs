@@ -84,7 +84,7 @@ impl MealRouter {
                 MealInfo::cache_delete(&state.redis).await?;
                 Ok(axum::http::StatusCode::OK)
             }
-            _ => Err(ApiError::InvalidValue(S!("unknown meal"))),
+            None => Err(ApiError::NotFound(S!("unknown meal"))),
         }
     }
 
