@@ -1,4 +1,3 @@
-use jiff_sqlx::ToSqlx;
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::{C, S, api_error::ApiError, servers::ij};
@@ -161,32 +160,33 @@ impl ModelMeal {
         person: &Person,
         date: jiff::civil::Date,
     ) -> Result<Option<Self>, ApiError> {
-        // TODO query_as!
-        let query = "
+        Ok(sqlx::query_as!(
+            Self,
+            r#"
 SELECT
     im.individual_meal_id,
-    md.date_of_meal as meal_date,
+    md.date_of_meal as "meal_date!: jiff_sqlx::Date",
     md.meal_date_id,
-    p.person,
-    mc.category,
+    p.person as "person!",
+    mc.category as "category!",
     mc.meal_category_id,
-    mde.description,
+    mde.description as "description!",
     mde.meal_description_id,
     CASE
         WHEN im.restaurant IS null THEN false
         ELSE im.restaurant
-    END AS restaurant,
+    END AS "restaurant!",
     CASE
         WHEN im.takeaway IS null THEN false
         ELSE im.takeaway
-    END AS takeaway,
+    END AS "takeaway!",
     CASE
         WHEN im.vegetarian IS null THEN false
         ELSE im.vegetarian
-    END AS vegetarian,
+    END AS "vegetarian!",
     im.meal_photo_id,
-    mp.photo_original,
-    mp.photo_converted
+    mp.photo_original as "photo_original?",
+    mp.photo_converted as "photo_converted?"
 FROM
     individual_meal im
     JOIN meal_person p USING(meal_person_id)
@@ -195,14 +195,13 @@ FROM
     JOIN meal_description mde USING(meal_description_id)
     LEFT JOIN meal_photo mp USING(meal_photo_id)
 WHERE
-    md.date_of_meal = $1
-    AND p.person = $2";
-
-        Ok(sqlx::query_as::<_, Self>(query)
-            .bind(date.to_sqlx())
-            .bind(person.to_string())
-            .fetch_optional(postgres)
-            .await?)
+    md.date_of_meal = ($1::TEXT)::DATE
+    AND p.person = $2"#,
+            date.to_string(),
+            person.to_string()
+        )
+        .fetch_optional(postgres)
+        .await?)
     }
 
     /// Insert a new meal, and also clear the redis meal cache
@@ -320,7 +319,7 @@ WHERE
                 transaction.commit().await?;
                 Ok(output)
             }
-            _ => Err(ApiError::InvalidValue(S!("Unknown meal"))),
+            None => Err(ApiError::NotFound(S!("Unknown meal"))),
         }
     }
 }

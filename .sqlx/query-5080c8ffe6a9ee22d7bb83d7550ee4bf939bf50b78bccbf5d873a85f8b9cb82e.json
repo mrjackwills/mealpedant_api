@@ -1,0 +1,170 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\nSELECT\n    im.individual_meal_id,\n    md.date_of_meal as \"meal_date!: jiff_sqlx::Date\",\n    md.meal_date_id,\n    p.person as \"person!\",\n    mc.category as \"category!\",\n    mc.meal_category_id,\n    mde.description as \"description!\",\n    mde.meal_description_id,\n    CASE\n        WHEN im.restaurant IS null THEN false\n        ELSE im.restaurant\n    END AS \"restaurant!\",\n    CASE\n        WHEN im.takeaway IS null THEN false\n        ELSE im.takeaway\n    END AS \"takeaway!\",\n    CASE\n        WHEN im.vegetarian IS null THEN false\n        ELSE im.vegetarian\n    END AS \"vegetarian!\",\n    im.meal_photo_id,\n    mp.photo_original as \"photo_original?\",\n    mp.photo_converted as \"photo_converted?\"\nFROM\n    individual_meal im\n    JOIN meal_person p USING(meal_person_id)\n    JOIN meal_date md USING(meal_date_id)\n    JOIN meal_category mc USING(meal_category_id)\n    JOIN meal_description mde USING(meal_description_id)\n    LEFT JOIN meal_photo mp USING(meal_photo_id)\nWHERE\n    md.date_of_meal = ($1::TEXT)::DATE\n    AND p.person = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "individual_meal_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "individual_meal",
+            "name": "individual_meal_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "meal_date!: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "meal_date",
+            "name": "date_of_meal"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "meal_date_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "meal_date",
+            "name": "meal_date_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "person!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "meal_person",
+            "name": "person"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "category!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "meal_category",
+            "name": "category"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "meal_category_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "meal_category",
+            "name": "meal_category_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "description!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "meal_description",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "meal_description_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "meal_description",
+            "name": "meal_description_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "restaurant!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "takeaway!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "vegetarian!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "meal_photo_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "individual_meal",
+            "name": "meal_photo_id"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "photo_original?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "meal_photo",
+            "name": "photo_original"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "photo_converted?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "meal_photo",
+            "name": "photo_converted"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      null,
+      null,
+      null,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "5080c8ffe6a9ee22d7bb83d7550ee4bf939bf50b78bccbf5d873a85f8b9cb82e"
+}
