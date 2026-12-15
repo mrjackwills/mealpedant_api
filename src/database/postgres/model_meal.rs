@@ -136,20 +136,23 @@ impl ModelMeal {
             meal.meal_description_id)
             .execute(&mut **transaction)
             .await?;
-        Ok(
-            if let Some(photo_id) = &meal.meal_photo_id
-                && let Some(converted) = &meal.photo_converted
-                && let Some(original) = &meal.photo_original
-            {
-                sqlx::query!("DELETE FROM meal_photo WHERE meal_photo_id = $1 AND (SELECT count(*) from individual_meal WHERE meal_photo_id = $1) = 0",
+        let output = if let Some(photo_id) = &meal.meal_photo_id
+            && let Some(converted) = &meal.photo_converted
+            && let Some(original) = &meal.photo_original
+        {
+            let result = sqlx::query!("DELETE FROM meal_photo WHERE meal_photo_id = $1 AND (SELECT count(*) from individual_meal WHERE meal_photo_id = $1) = 0",
                 photo_id)
-                .execute(&mut **transaction)
-                .await?;
+            .execute(&mut **transaction)
+            .await?;
+            if result.rows_affected() == 1 {
                 Some((C!(converted), C!(original)))
             } else {
                 None
-            },
-        )
+            }
+        } else {
+            None
+        };
+        Ok(output)
     }
 
     /// Get a single meal by date + person
@@ -249,7 +252,7 @@ VALUES
         meal: &ij::Meal,
         user: &ModelUser,
         original_meal: &Self,
-    ) -> Result<(), ApiError> {
+    ) -> Result<Option<(String, String)>, ApiError> {
         let mut transaction = postgres.begin().await?;
 
         let description_id = Self::insert_description(&mut transaction, meal, user).await?;
@@ -292,9 +295,9 @@ WHERE
         )
         .execute(&mut *transaction)
         .await?;
-        Self::delete_empty(&mut transaction, original_meal).await?;
+        let output = Self::delete_empty(&mut transaction, original_meal).await?;
         transaction.commit().await?;
-        Ok(())
+        Ok(output)
     }
 
     pub async fn delete(

@@ -77,7 +77,9 @@ impl MealRouter {
                         "Meal already exists on date and person given"
                     )));
                 }
-                ModelMeal::update(&state.postgres, &body.meal, &user, &original_meal).await?;
+                let removed_photo =
+                    ModelMeal::update(&state.postgres, &body.meal, &user, &original_meal).await?;
+                Self::delete_removed_photo(&state, removed_photo).await;
                 MealResponse::cache_delete(&state.redis).await?;
                 Ok(axum::http::StatusCode::OK)
             }
@@ -142,11 +144,26 @@ impl MealRouter {
         if !authenticate_password_token(&user, &body.password, body.token, &state.postgres).await? {
             return Err(ApiError::Authorization);
         }
-        tokio::try_join!(
-            ModelMeal::delete(&state.postgres, &person, date),
-            MealResponse::cache_delete(&state.redis)
-        )?;
+        let removed_photo = ModelMeal::delete(&state.postgres, &person, date).await?;
+        Self::delete_removed_photo(&state, removed_photo).await;
+        MealResponse::cache_delete(&state.redis).await?;
         Ok(axum::http::StatusCode::OK)
+    }
+
+    /// Delete the photo files whose database rows were removed
+    async fn delete_removed_photo(state: &ApiState, photo: Option<(String, String)>) {
+        let Some((converted, original)) = photo else {
+            return;
+        };
+        match (
+            ij::PhotoName::try_from(original),
+            ij::PhotoName::try_from(converted),
+        ) {
+            (Ok(original), Ok(converted)) => {
+                state.photo_env.remove_photo_pair(original, converted).await;
+            }
+            _ => tracing::error!("invalid photo name returned from delete_empty"),
+        }
     }
 }
 

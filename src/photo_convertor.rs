@@ -3,6 +3,7 @@ use image::EncodableLayout;
 use image::error::EncodingError;
 use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
+use tracing::error;
 
 use crate::api_error::ApiError;
 use crate::parse_env::AppEnv;
@@ -43,6 +44,26 @@ impl PhotoLocationEnv {
         match (name.get(0..3), name.get(3..6)) {
             (Some(first), Some(second)) => path.join(first).join(second).join(name),
             _ => path.join(name),
+        }
+    }
+
+    /// Remove an original and converted photo file, and remove each empty parent directory
+    pub async fn remove_photo_pair(&self, original: ij::PhotoName, converted: ij::PhotoName) {
+        for photo in [original, converted] {
+            let path = self.get_pathbuff(photo);
+            match tokio::fs::remove_file(&path).await {
+                Ok(()) => {
+                    if let Some(parent) = path.parent()
+                        && let Ok(mut entries) = tokio::fs::read_dir(parent).await
+                        && matches!(entries.next_entry().await, Ok(None))
+                        && let Err(e) = tokio::fs::remove_dir(parent).await
+                    {
+                        error!(%e, "unable to remove empty photo directory");
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => error!(%e, "unable to remove photo file"),
+            }
         }
     }
 }
