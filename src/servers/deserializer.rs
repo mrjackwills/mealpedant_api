@@ -55,10 +55,11 @@ impl IncomingDeserializer {
         Date::new(year, month, day).ok()
     }
 
-    // Years only valid if => genesis date, up until whatever current year is
+    // Years only valid if => genesis date, up to the current year
     fn valid_year(x: &str) -> Option<i16> {
+        let current_year = crate::helpers::now_utc().date().year();
         x.parse::<i16>().map_or(None, |year| {
-            if year >= genesis_date().year() {
+            if year >= genesis_date().year() && year <= current_year {
                 Some(year)
             } else {
                 None
@@ -366,10 +367,14 @@ impl IncomingDeserializer {
         Ok(parsed.trim().to_owned())
     }
 
-    // Check if a given string is in format yyyy-mm-dd
+    // Check if a given string is in the exact format yyyy-mm-dd, from genesis date to today
     pub fn date_string(input: String) -> Option<Date> {
         let as_chars = || input.chars();
         if as_chars().count() != 10 {
+            return None;
+        }
+
+        if as_chars().nth(4) != Some('-') || as_chars().nth(7) != Some('-') {
             return None;
         }
 
@@ -381,13 +386,14 @@ impl IncomingDeserializer {
             && let Some(month) = op_month
             && let Some(day) = op_day
             && let Some(date) = Self::valid_meal_date(year, month, day)
+            && date <= crate::helpers::now_utc().date()
         {
             return Some(date);
         }
         None
     }
 
-    /// Only allows dates, yyyy-mm-dd, that are equal to, or greater than, the genesis date
+    /// Only allows dates, yyyy-mm-dd, from the genesis date up to today (inclusive)
     pub fn date<'de, D>(deserializer: D) -> Result<Date, D::Error>
     where
         D: Deserializer<'de>,
@@ -544,6 +550,21 @@ mod tests {
         // invalid day
         test(S!("2020-01-40"));
 
+        // invalid separators
+        test(S!("2020x01x05"));
+        test(S!("2020-01x05"));
+        test(S!("2020x01-05"));
+
+        // future dates
+        test(format!("{:04}-01-01", crate::helpers::now_utc().year() + 1));
+        test(
+            crate::helpers::now_utc()
+                .date()
+                .tomorrow()
+                .unwrap()
+                .to_string(),
+        );
+
         // missing parts
         test(S!("2020-01"));
         test(S!("01-2020-01"));
@@ -566,6 +587,9 @@ mod tests {
 
         // Before today
         test(S!("2019-01-02"));
+
+        // Today
+        test(crate::helpers::now_utc().date().to_string());
     }
 
     #[test]

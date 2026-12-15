@@ -417,7 +417,7 @@ pub mod api_tests {
         pub fn gen_meal(&mut self, with_photo: bool) -> TestBodyMeal {
             let category = gen_random_hex(10);
             let description = gen_random_hex(24);
-            let date = format!("{}", now_utc().tomorrow().unwrap().date());
+            let date = format!("{}", now_utc().date());
             let photo_original = if with_photo {
                 Some(format!(
                     "{ulid}10.jpg",
