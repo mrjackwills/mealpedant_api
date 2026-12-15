@@ -15,8 +15,7 @@ use crate::{
     C, S,
     api_error::ApiError,
     database::{
-        MealResponse, ModelPasswordReset, ModelUser, ModelUserAgentIp, RateLimit, RedisSession,
-        admin_queries,
+        ModelPasswordReset, ModelUser, ModelUserAgentIp, RateLimit, RedisSession, admin_queries,
         backup::{BackupType, create_backup},
     },
     define_routes,
@@ -29,7 +28,7 @@ use crate::{
         deserializer::IncomingDeserializer as is,
         get_cookie_ulid,
         ij::{self, Path, PhotoName},
-        oj::{self, AdminPhoto},
+        oj::{self, AdminPhoto, MealInfo},
     },
 };
 
@@ -238,7 +237,7 @@ impl AdminRouter {
     async fn cache_delete(
         State(state): State<ApiState>,
     ) -> Result<axum::http::StatusCode, ApiError> {
-        MealResponse::cache_delete(&state.redis).await?;
+        MealInfo::cache_delete(&state.redis).await?;
         Ok(axum::http::StatusCode::OK)
     }
 
@@ -565,7 +564,7 @@ mod tests {
         interfaces::{HashesInterface, SetsInterface},
         prelude::KeysInterface,
     };
-    use rand::{seq::SliceRandom, thread_rng};
+    use rand::seq::SliceRandom;
     use regex::Regex;
     use reqwest::StatusCode;
     use std::{
@@ -1431,11 +1430,14 @@ mod tests {
         let password_reset_date = result[len].as_object().unwrap()["password_reset_date"].is_null();
         assert!(password_reset_date);
 
-        let password_reset_id = result[len].as_object().unwrap()["password_reset_id"].is_null();
-        assert!(password_reset_id);
+        let password_reset_id = &result[len].as_object().unwrap()["password_reset_id"];
+        assert!(password_reset_id.is_null() || password_reset_id.is_i64());
 
         let reset_string = result[len].as_object().unwrap()["reset_string"].is_null();
         assert!(reset_string);
+
+        let timestamp = result[len].as_object().unwrap()["timestamp"].as_str();
+        assert!(timestamp.is_some());
 
         let two_fa_active = result[len].as_object().unwrap()["two_fa_active"]
             .as_bool()
@@ -2076,7 +2078,16 @@ mod tests {
         let result = result.json::<Response>().await.unwrap().response;
 
         assert!(result.is_array());
-        let result = result.as_array().unwrap()[0].as_object().unwrap();
+        let result = result.as_array().unwrap();
+        assert!(result[0].get("current").unwrap().is_boolean());
+        assert_eq!(
+            result
+                .iter()
+                .filter(|session| session.get("current").and_then(|i| i.as_bool()) == Some(true))
+                .count(),
+            1
+        );
+        let result = result[0].as_object().unwrap();
         assert!(result.get("end_date").is_some());
         assert!(result.get("ip").is_some());
         assert!(result.get("login_date").is_some());
@@ -2274,6 +2285,72 @@ mod tests {
         let result = result.json::<Response>().await.unwrap().response;
         let result = result.as_array().unwrap();
         assert!(result.len() == 1);
+    }
+
+    #[tokio::test]
+    /// Authenticated admin user able to list and delete a IPv6 rate limit
+    async fn api_router_admin_session_limit_delete_ip_v6() {
+        let mut test_setup = start_both_servers().await;
+        let authed_cookie = test_setup.authed_user_cookie().await;
+        test_setup.make_user_admin().await;
+
+        let ip_v6 = "2001:db8::1";
+        test_setup
+            .redis
+            .set::<(), _, _>(format!("ratelimit::ip::{ip_v6}"), 3, None, None, false)
+            .await
+            .unwrap();
+
+        let url = format!("{}/admin/limit", base_url(&test_setup.app_env),);
+        let client = reqwest::Client::new();
+
+        let result = client
+            .get(&url)
+            .header("cookie", &authed_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
+        let result = result.json::<Response>().await.unwrap().response;
+        assert!(result.is_array());
+        let index = result
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|i| i.get("key").and_then(|key| key.as_str()) == Some(ip_v6));
+        assert!(index.is_some());
+        assert_eq!(
+            result.as_array().unwrap()[index.unwrap()]
+                .get("points")
+                .unwrap()
+                .as_u64()
+                .unwrap(),
+            3
+        );
+
+        let body = HashMap::from([("key", ip_v6)]);
+        let result = client
+            .delete(&url)
+            .json(&body)
+            .header("cookie", &authed_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
+
+        let result = client
+            .get(&url)
+            .header("cookie", &authed_cookie)
+            .send()
+            .await
+            .unwrap();
+        let result = result.json::<Response>().await.unwrap().response;
+        let index = result
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|i| i.get("key").and_then(|key| key.as_str()) == Some(ip_v6));
+        assert!(index.is_none());
     }
 
     // EMAIL
@@ -2560,7 +2637,7 @@ mod tests {
         assert!(result.is_array());
 
         let mut result = result.as_array().unwrap().clone();
-        result.shuffle(&mut thread_rng());
+        result.shuffle(&mut rand::rng());
 
         let date_regex = Regex::new(r"^\d{4}-\d{2}-\d{2}$").unwrap();
 
@@ -2838,7 +2915,7 @@ mod tests {
             .await
             .unwrap();
 
-        active_photos.shuffle(&mut thread_rng());
+        active_photos.shuffle(&mut rand::rng());
 
         for i in active_photos.iter().take(4) {
             let url = format!(

@@ -1,4 +1,3 @@
-use jiff_sqlx::ToSqlx;
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::{C, S, api_error::ApiError, servers::ij};
@@ -34,18 +33,15 @@ impl ModelMeal {
         meal: &ij::Meal,
         user: &ModelUser,
     ) -> Result<i64, ApiError> {
-        if let Some(id) = sqlx::query_as!(
+        Ok(sqlx::query_as!(
             Id,
-            "SELECT meal_date_id AS id FROM meal_date WHERE date_of_meal::TEXT = $1",
-            meal.date.to_string()
+            "INSERT INTO meal_date(date_of_meal, registered_user_id) VALUES(($1::TEXT)::DATE, $2) ON CONFLICT (date_of_meal) DO SELECT RETURNING meal_date_id AS id",
+            meal.date.to_string(),
+            user.registered_user_id
         )
-        .fetch_optional(&mut **transaction)
+        .fetch_one(&mut **transaction)
         .await?
-        {
-            Ok(id.id)
-        } else {
-            Ok(sqlx::query_as!(Id, "INSERT INTO meal_date(date_of_meal, registered_user_id) VALUES(($1::TEXT)::DATE, $2) RETURNING meal_date_id AS id", meal.date.to_string(), user.registered_user_id).fetch_one(&mut **transaction).await?.id)
-        }
+        .id)
     }
 
     async fn insert_category(
@@ -53,18 +49,15 @@ impl ModelMeal {
         meal: &ij::Meal,
         user: &ModelUser,
     ) -> Result<i64, ApiError> {
-        if let Some(id) = sqlx::query_as!(
+        Ok(sqlx::query_as!(
             Id,
-            "SELECT meal_category_id AS id FROM meal_category WHERE category = upper($1)",
-            &meal.category
+            "INSERT INTO meal_category(category, registered_user_id) VALUES(upper($1), $2) ON CONFLICT (category) DO SELECT RETURNING meal_category_id AS id",
+            &meal.category,
+            user.registered_user_id
         )
-        .fetch_optional(&mut **transaction)
+        .fetch_one(&mut **transaction)
         .await?
-        {
-            Ok(id.id)
-        } else {
-            Ok(sqlx::query_as!(Id, "INSERT INTO meal_category(category, registered_user_id) VALUES(upper($1), $2) RETURNING meal_category_id AS id", &meal.category, user.registered_user_id).fetch_one(&mut ** transaction).await?.id)
-        }
+        .id)
     }
 
     async fn insert_description(
@@ -72,18 +65,15 @@ impl ModelMeal {
         meal: &ij::Meal,
         user: &ModelUser,
     ) -> Result<i64, ApiError> {
-        if let Some(id) = sqlx::query_as!(
+        Ok(sqlx::query_as!(
             Id,
-            "SELECT meal_description_id AS id FROM meal_description WHERE description = $1",
-            &meal.description
+            "INSERT INTO meal_description(description, registered_user_id) VALUES($1, $2) ON CONFLICT (description) DO SELECT RETURNING meal_description_id AS id",
+            &meal.description,
+            user.registered_user_id
         )
-        .fetch_optional(&mut **transaction)
+        .fetch_one(&mut **transaction)
         .await?
-        {
-            Ok(id.id)
-        } else {
-            Ok(sqlx::query_as!(Id, "INSERT INTO meal_description(description, registered_user_id) VALUES($1, $2) RETURNING meal_description_id AS id", &meal.description, user.registered_user_id).fetch_one(&mut ** transaction).await?.id)
-        }
+        .id)
     }
 
     async fn insert_person(
@@ -91,18 +81,15 @@ impl ModelMeal {
         meal: &ij::Meal,
         user: &ModelUser,
     ) -> Result<i64, ApiError> {
-        if let Some(id) = sqlx::query_as!(
+        Ok(sqlx::query_as!(
             Id,
-            "SELECT meal_person_id AS id FROM meal_person WHERE person = $1",
-            meal.person.to_string()
+            "INSERT INTO meal_person(person, registered_user_id) VALUES($1, $2) ON CONFLICT (person) DO SELECT RETURNING meal_person_id AS id",
+            meal.person.to_string(),
+            user.registered_user_id
         )
-        .fetch_optional(&mut **transaction)
+        .fetch_one(&mut **transaction)
         .await?
-        {
-            Ok(id.id)
-        } else {
-            Ok(sqlx::query_as!(Id, "INSERT INTO meal_person(person, registered_user_id) VALUES($1, $2) RETURNING meal_person_id AS id", meal.person.to_string(), user.registered_user_id).fetch_one(&mut **transaction).await?.id)
-        }
+        .id)
     }
 
     async fn insert_photo(
@@ -148,20 +135,23 @@ impl ModelMeal {
             meal.meal_description_id)
             .execute(&mut **transaction)
             .await?;
-        Ok(
-            if let Some(photo_id) = &meal.meal_photo_id
-                && let Some(converted) = &meal.photo_converted
-                && let Some(original) = &meal.photo_original
-            {
-                sqlx::query!("DELETE FROM meal_photo WHERE meal_photo_id = $1 AND (SELECT count(*) from individual_meal WHERE meal_photo_id = $1) = 0",
+        let output = if let Some(photo_id) = &meal.meal_photo_id
+            && let Some(converted) = &meal.photo_converted
+            && let Some(original) = &meal.photo_original
+        {
+            let result = sqlx::query!("DELETE FROM meal_photo WHERE meal_photo_id = $1 AND (SELECT count(*) from individual_meal WHERE meal_photo_id = $1) = 0",
                 photo_id)
-                .execute(&mut **transaction)
-                .await?;
+            .execute(&mut **transaction)
+            .await?;
+            if result.rows_affected() == 1 {
                 Some((C!(converted), C!(original)))
             } else {
                 None
-            },
-        )
+            }
+        } else {
+            None
+        };
+        Ok(output)
     }
 
     /// Get a single meal by date + person
@@ -170,32 +160,33 @@ impl ModelMeal {
         person: &Person,
         date: jiff::civil::Date,
     ) -> Result<Option<Self>, ApiError> {
-        // TODO query_as!
-        let query = "
+        Ok(sqlx::query_as!(
+            Self,
+            r#"
 SELECT
     im.individual_meal_id,
-    md.date_of_meal as meal_date,
+    md.date_of_meal as "meal_date!: jiff_sqlx::Date",
     md.meal_date_id,
-    p.person,
-    mc.category,
+    p.person as "person!",
+    mc.category as "category!",
     mc.meal_category_id,
-    mde.description,
+    mde.description as "description!",
     mde.meal_description_id,
     CASE
         WHEN im.restaurant IS null THEN false
         ELSE im.restaurant
-    END AS restaurant,
+    END AS "restaurant!",
     CASE
         WHEN im.takeaway IS null THEN false
         ELSE im.takeaway
-    END AS takeaway,
+    END AS "takeaway!",
     CASE
         WHEN im.vegetarian IS null THEN false
         ELSE im.vegetarian
-    END AS vegetarian,
+    END AS "vegetarian!",
     im.meal_photo_id,
-    mp.photo_original,
-    mp.photo_converted
+    mp.photo_original as "photo_original?",
+    mp.photo_converted as "photo_converted?"
 FROM
     individual_meal im
     JOIN meal_person p USING(meal_person_id)
@@ -204,14 +195,13 @@ FROM
     JOIN meal_description mde USING(meal_description_id)
     LEFT JOIN meal_photo mp USING(meal_photo_id)
 WHERE
-    md.date_of_meal = $1
-    AND p.person = $2";
-
-        Ok(sqlx::query_as::<_, Self>(query)
-            .bind(date.to_sqlx())
-            .bind(person.to_string())
-            .fetch_optional(postgres)
-            .await?)
+    md.date_of_meal = ($1::TEXT)::DATE
+    AND p.person = $2"#,
+            date.to_string(),
+            person.to_string()
+        )
+        .fetch_optional(postgres)
+        .await?)
     }
 
     /// Insert a new meal, and also clear the redis meal cache
@@ -220,6 +210,9 @@ WHERE
         meal: &ij::Meal,
         user: &ModelUser,
     ) -> Result<(), ApiError> {
+        let photo_pair = meal
+            .photo_pair()
+            .map_err(|e| ApiError::InvalidValue(S!(e)))?;
         let mut transaction = postgres.begin().await?;
 
         let description_id = Self::insert_description(&mut transaction, meal, user).await?;
@@ -227,9 +220,7 @@ WHERE
         let date_id = Self::insert_date(&mut transaction, meal, user).await?;
         let meal_person_id = Self::insert_person(&mut transaction, meal, user).await?;
 
-        let photo_id = if let Some(converted) = &meal.photo_converted
-            && let Some(original) = &meal.photo_original
-        {
+        let photo_id = if let Some((original, converted)) = photo_pair {
             Some(Self::insert_photo(&mut transaction, converted, original, user).await?)
         } else {
             None
@@ -261,7 +252,10 @@ VALUES
         meal: &ij::Meal,
         user: &ModelUser,
         original_meal: &Self,
-    ) -> Result<(), ApiError> {
+    ) -> Result<Option<(String, String)>, ApiError> {
+        let photo_pair = meal
+            .photo_pair()
+            .map_err(|e| ApiError::InvalidValue(S!(e)))?;
         let mut transaction = postgres.begin().await?;
 
         let description_id = Self::insert_description(&mut transaction, meal, user).await?;
@@ -269,9 +263,7 @@ VALUES
         let date_id = Self::insert_date(&mut transaction, meal, user).await?;
         let meal_person_id = Self::insert_person(&mut transaction, meal, user).await?;
 
-        let photo_id = if let Some(converted) = &meal.photo_converted
-            && let Some(original) = &meal.photo_original
-        {
+        let photo_id = if let Some((original, converted)) = photo_pair {
             Some(Self::insert_photo(&mut transaction, converted, original, user).await?)
         } else {
             None
@@ -304,9 +296,9 @@ WHERE
         )
         .execute(&mut *transaction)
         .await?;
-        Self::delete_empty(&mut transaction, original_meal).await?;
+        let output = Self::delete_empty(&mut transaction, original_meal).await?;
         transaction.commit().await?;
-        Ok(())
+        Ok(output)
     }
 
     pub async fn delete(
@@ -327,7 +319,7 @@ WHERE
                 transaction.commit().await?;
                 Ok(output)
             }
-            _ => Err(ApiError::InvalidValue(S!("Unknown meal"))),
+            None => Err(ApiError::NotFound(S!("Unknown meal"))),
         }
     }
 }

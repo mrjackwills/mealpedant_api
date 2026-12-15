@@ -55,10 +55,11 @@ impl IncomingDeserializer {
         Date::new(year, month, day).ok()
     }
 
-    // Years only valid if => genesis date, up until whatever current year is
+    // Years only valid if => genesis date, up to the current year
     fn valid_year(x: &str) -> Option<i16> {
+        let current_year = crate::helpers::now_utc().date().year();
         x.parse::<i16>().map_or(None, |year| {
-            if year >= genesis_date().year() {
+            if year >= genesis_date().year() && year <= current_year {
                 Some(year)
             } else {
                 None
@@ -355,21 +356,29 @@ impl IncomingDeserializer {
         Person::try_from(parsed.as_str()).map_or(Err(de::Error::custom(name)), Ok)
     }
 
-    /// Only allow strings, and trim said string
+    /// Trim a string. Reject empty strings and strings longer than 99 chars.
     pub fn trimmed<'de, D>(deserializer: D) -> Result<String, D::Error>
     where
         D: Deserializer<'de>,
     {
         let name = "trimmed";
-        let parsed = Self::parse_string(deserializer, name)?;
+        let parsed = Self::parse_string(deserializer, name)?.trim().to_owned();
 
-        Ok(parsed.trim().to_owned())
+        let allowed_len = 1..=99;
+        if !allowed_len.contains(&parsed.chars().count()) {
+            return Err(de::Error::custom(name));
+        }
+        Ok(parsed)
     }
 
-    // Check if a given string is in format yyyy-mm-dd
+    // Check if a given string is in the exact format yyyy-mm-dd, from genesis date to today
     pub fn date_string(input: String) -> Option<Date> {
         let as_chars = || input.chars();
         if as_chars().count() != 10 {
+            return None;
+        }
+
+        if as_chars().nth(4) != Some('-') || as_chars().nth(7) != Some('-') {
             return None;
         }
 
@@ -381,13 +390,14 @@ impl IncomingDeserializer {
             && let Some(month) = op_month
             && let Some(day) = op_day
             && let Some(date) = Self::valid_meal_date(year, month, day)
+            && date <= crate::helpers::now_utc().date()
         {
             return Some(date);
         }
         None
     }
 
-    /// Only allows dates, yyyy-mm-dd, that are equal to, or greater than, the genesis date
+    /// Only allows dates, yyyy-mm-dd, from the genesis date up to today (inclusive)
     pub fn date<'de, D>(deserializer: D) -> Result<Date, D::Error>
     where
         D: Deserializer<'de>,
@@ -440,10 +450,10 @@ impl IncomingDeserializer {
 #[cfg(test)]
 #[expect(clippy::pedantic, clippy::unwrap_used)]
 mod tests {
+    use rand::RngExt;
+    use rand::distr::Alphanumeric;
     use serde::de::value::{Error as ValueError, SeqDeserializer, StringDeserializer};
     use serde::de::{IntoDeserializer, value::I64Deserializer};
-
-    use rand::{Rng, distributions::Alphanumeric};
 
     use crate::helpers::gen_random_hex;
     use crate::servers::api_tests::{ANON_EMAIL, TEST_EMAIL};
@@ -452,7 +462,7 @@ mod tests {
     use super::*;
 
     fn ran_s(x: usize) -> String {
-        rand::thread_rng()
+        rand::rng()
             .sample_iter(&Alphanumeric)
             .take(x)
             .map(char::from)
@@ -460,23 +470,23 @@ mod tests {
     }
 
     fn ran_n() -> i64 {
-        rand::thread_rng().gen_range(0..2500)
+        rand::rng().random_range(0..2500)
     }
 
     fn ran_token(backup: bool) -> String {
         if backup {
             let charset = b"abcdef0123456789";
             let token_len = 16;
-            let mut rng = rand::thread_rng();
+            let mut rng = rand::rng();
 
             (0..token_len)
                 .map(|_| {
-                    let idx = rng.gen_range(0..charset.len());
+                    let idx = rng.random_range(0..charset.len());
                     charset[idx] as char
                 })
                 .collect()
         } else {
-            let digit = || rand::thread_rng().gen_range(0..=9);
+            let digit = || rand::rng().random_range(0..=9);
             format!(
                 "{}{}{}{}{}{}",
                 digit(),
@@ -544,6 +554,21 @@ mod tests {
         // invalid day
         test(S!("2020-01-40"));
 
+        // invalid separators
+        test(S!("2020x01x05"));
+        test(S!("2020-01x05"));
+        test(S!("2020x01-05"));
+
+        // future dates
+        test(format!("{:04}-01-01", crate::helpers::now_utc().year() + 1));
+        test(
+            crate::helpers::now_utc()
+                .date()
+                .tomorrow()
+                .unwrap()
+                .to_string(),
+        );
+
         // missing parts
         test(S!("2020-01"));
         test(S!("01-2020-01"));
@@ -566,6 +591,9 @@ mod tests {
 
         // Before today
         test(S!("2019-01-02"));
+
+        // Today
+        test(crate::helpers::now_utc().date().to_string());
     }
 
     #[test]
@@ -655,6 +683,21 @@ mod tests {
         test(S!("01gqa3j0g0a15w8kcx6ab7466n11.webp"));
         test(S!("01f7xnvn28vqngmfz0rcpz02zy11.webp"));
         test(S!("01cvte2s406tkb3h10t86d14cy01.webp"));
+    }
+
+    #[test]
+    /// A multi-byte name must not panic. See fixes.1.md F-02.
+    fn incoming_serializer_photo_name_multibyte_no_panic() {
+        let test = |name: String| {
+            let deserializer: StringDeserializer<ValueError> = name.into_deserializer();
+            let result = IncomingDeserializer::photo_name_hex(deserializer);
+            assert!(result.is_err());
+            assert_eq!(result.unwrap_err().to_string(), "photo_name");
+        };
+
+        // Byte 26 falls inside the two-byte char without the ASCII guard.
+        test(format!("{}é00.jpg", "a".repeat(25)));
+        test(format!("{}é01.webp", "a".repeat(25)));
     }
 
     #[test]
@@ -814,7 +857,7 @@ mod tests {
             assert!(result.is_err());
             assert_eq!(result.unwrap_err().to_string(), "limit");
         };
-        let p = || rand::thread_rng().gen_range(256..455);
+        let p = || rand::rng().random_range(256..455);
         test(format!("{}.{}.{}.{}", p(), p(), p(), p()));
 
         test(S!("email@email"));
@@ -836,7 +879,7 @@ mod tests {
                 LimitKey::Ip(i) => assert_eq!(i.to_string(), x),
             }
         };
-        let p = || rand::thread_rng().gen_range(0..255);
+        let p = || rand::rng().random_range(0..255);
 
         test(S!("email@email.com"));
         test(S!("email@email.com").to_uppercase());
@@ -883,6 +926,15 @@ mod tests {
         let result = result.unwrap();
         assert!(!result.contains('\n'));
         assert!(!result.contains(' '));
+    }
+
+    #[test]
+    fn incoming_serializer_trimmed_err() {
+        for input in [S!(""), S!("   "), S!("\n\t "), S!(&"a".repeat(100))] {
+            let deserializer: StringDeserializer<ValueError> = input.into_deserializer();
+            let result = IncomingDeserializer::trimmed(deserializer);
+            assert!(result.is_err());
+        }
     }
 
     #[test]

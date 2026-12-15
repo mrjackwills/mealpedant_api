@@ -1,9 +1,8 @@
 use argon2::{
-    Algorithm::Argon2id, Argon2, Params, ParamsBuilder, PasswordHash, Version::V0x13,
-    password_hash::SaltString,
+    Algorithm::Argon2id, Argon2, Params, ParamsBuilder, PasswordHash, PasswordHasher,
+    PasswordVerifier, Version::V0x13,
 };
 use std::{fmt, sync::LazyLock};
-use tracing::error;
 
 use crate::{C, S, api_error::ApiError};
 
@@ -18,12 +17,12 @@ static PARAMS: LazyLock<Params> = LazyLock::new(|| {
         .unwrap()
 });
 
-#[expect(clippy::unwrap_used)]
 #[cfg(not(debug_assertions))]
+#[expect(clippy::unwrap_used)]
 static PARAMS: LazyLock<Params> = LazyLock::new(|| {
     ParamsBuilder::new()
-        .m_cost(24 * 1024)
-        .t_cost(64)
+        .m_cost(19_456)
+        .t_cost(4)
         .p_cost(1)
         .build()
         .unwrap()
@@ -44,55 +43,54 @@ impl fmt::Display for ArgonHash {
 }
 
 impl ArgonHash {
+    // Could to impl<AsRef String> here?
     pub async fn new(password: String) -> Result<Self, ApiError> {
         let password_hash = Self::hash_password(password).await?;
         Ok(Self(password_hash))
     }
 
+    //  Argon2::new(Argon2id, V0x13, PARAMS.clone())
+
     /// create a password hash, use blocking to run in own thread
     async fn hash_password(password: String) -> Result<String, ApiError> {
         tokio::task::spawn_blocking(move || -> Result<String, ApiError> {
-            let salt = SaltString::generate(rand::thread_rng());
-            match PasswordHash::generate(get_hasher(), password, &salt) {
-                Ok(hash) => Ok(hash.to_string()),
+            let config = get_hasher();
+            match config.hash_password(password.as_bytes()) {
+                Ok(h) => Ok(h.to_string()),
                 Err(e) => {
-                    error!(%e);
+                    tracing::error!("{e}");
                     Err(ApiError::Internal(S!("password_hash generate")))
                 }
             }
         })
-        .await?
+        .await
+        .map_err(|_| ApiError::Internal(S!("hash_password join error")))?
     }
 }
 
 /// check a password against a known password hash, use blocking to run in own thread
 pub async fn verify_password(password: &str, argon_hash: ArgonHash) -> Result<bool, ApiError> {
-    let password = password.to_owned();
+    let password = S!(password);
     tokio::task::spawn_blocking(move || -> Result<bool, ApiError> {
-        PasswordHash::new(&argon_hash.0).map_or(
-            Err(ApiError::Internal(String::from(
-                "verify_password::new_hash",
-            ))),
-            |hash| match hash.verify_password(&[&get_hasher()], password) {
-                Ok(()) => Ok(true),
-                Err(e) => match e {
-                    // Could always just return false, no need to worry about internal errors?
-                    argon2::password_hash::Error::Password => Ok(false),
-                    _ => Err(ApiError::Internal(S!("verify_password"))),
-                },
+        PasswordHash::new(&argon_hash.0).map_or_else(
+            |_| Err(ApiError::Internal(S!("verify_password::new_hash"))),
+            |hash| {
+                Ok(get_hasher()
+                    .verify_password(password.as_bytes(), &hash)
+                    .is_ok())
             },
         )
     })
-    .await?
+    .await
+    .map_err(|_| ApiError::Internal(S!("verify_password join error")))?
 }
-
 /// http tests - ran via actual requests to a (local) server
 /// cargo watch -q -c -w src/ -x 'test argon_mod -- --test-threads=1 --nocapture'
 #[cfg(test)]
 #[expect(clippy::pedantic, clippy::unwrap_used)]
 mod tests {
 
-    use rand::{Rng, distributions::Alphanumeric};
+    use rand::RngExt;
     use regex::Regex;
     use std::sync::LazyLock;
 
@@ -106,8 +104,8 @@ mod tests {
     });
 
     fn ran_s(x: usize) -> String {
-        rand::thread_rng()
-            .sample_iter(&Alphanumeric)
+        rand::rng()
+            .sample_iter(&rand::distr::Alphanumeric)
             .take(x)
             .map(char::from)
             .collect()

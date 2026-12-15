@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 
 use blake3::Hash;
 use fred::{
@@ -33,30 +33,9 @@ impl MealDescription {
         postgres: &PgPool,
         both: Option<()>,
     ) -> Result<HashMap<i64, String>, ApiError> {
-        let query = match both {
-            Some(()) => {
-                sqlx::query_as!(
-                    Self,
-                    r#"
-SELECT DISTINCT
-    md.meal_description_id,
-    md.description AS "description!"
-FROM
-    meal_description md
-JOIN
-    individual_meal im USING(meal_description_id)
-JOIN
-    meal_person mpe USING(meal_person_id)
-ORDER BY
-    md.meal_description_id DESC"#
-                )
-                .fetch_all(postgres)
-                .await
-            }
-            None => {
-                sqlx::query_as!(
-                    Self,
-                    r#"
+        let query = sqlx::query_as!(
+            Self,
+            r#"
 SELECT DISTINCT
     md.meal_description_id,
     md.description AS "description!"
@@ -67,16 +46,15 @@ JOIN
 JOIN
     meal_person mpe USING(meal_person_id)
 WHERE
-    mpe.person = 'Jack'
+    $1::bool OR mpe.person = 'Jack'
 ORDER BY
-    md.meal_description_id DESC"#
-                )
-                .fetch_all(postgres)
-                .await
-            }
-        };
+    md.meal_description_id DESC"#,
+            both.is_some()
+        )
+        .fetch_all(postgres)
+        .await?;
 
-        Ok(query?
+        Ok(query
             .into_iter()
             .map(|i| (i.meal_description_id, i.description))
             .collect::<HashMap<i64, String>>())
@@ -98,30 +76,9 @@ impl MealCategory {
         postgres: &PgPool,
         both: Option<()>,
     ) -> Result<HashMap<i64, String>, ApiError> {
-        let query = match both {
-            Some(()) => {
-                sqlx::query_as!(
-                    Self,
-                    r#"
-SELECT DISTINCT
-    im.meal_category_id AS category_id,
-    mc.category AS category
-FROM
-    individual_meal im
-JOIN
-    meal_category mc USING(meal_category_id)
-JOIN
-    meal_person mpe USING(meal_person_id)
-ORDER BY
-    category DESC"#
-                )
-                .fetch_all(postgres)
-                .await?
-            }
-            None => {
-                sqlx::query_as!(
-                    Self,
-                    r#"
+        let query = sqlx::query_as!(
+            Self,
+            r#"
 SELECT DISTINCT
     im.meal_category_id AS category_id,
     mc.category AS category
@@ -132,14 +89,14 @@ JOIN
 JOIN
     meal_person mpe USING(meal_person_id)
 WHERE
-    mpe.person = 'Jack'
+    $1::bool OR mpe.person = 'Jack'
 ORDER BY
-    category DESC"#
-                )
-                .fetch_all(postgres)
-                .await?
-            }
-        };
+    category DESC"#,
+            both.is_some()
+        )
+        .fetch_all(postgres)
+        .await?;
+
         Ok(query
             .into_iter()
             .map(|i| (i.category_id, i.category))
@@ -174,10 +131,9 @@ impl ModelDateMeal {
     /// if both is Some(()), search for meals from both Jack and Dave, else just Jack
     /// the "x?" is a temporary fix due to a bug in the the sqlx query_as! macrock
     pub async fn get_all(postgres: &PgPool, both: Option<()>) -> Result<Vec<Self>, ApiError> {
-        match both {
-            Some(()) => Ok(sqlx::query_as!(
-                Self,
-                r#"
+        Ok(sqlx::query_as!(
+            Self,
+            r#"
 SELECT
     md.date_of_meal::text AS "date_of_meal!",
     im.meal_category_id,
@@ -187,36 +143,7 @@ SELECT
     im.vegetarian::INT,
     mde.meal_description_id,
     mp.photo_converted AS "photo_converted?",
-    mp.photo_original AS "photo_original?"
-FROM
-    individual_meal im
-JOIN
-    meal_date md USING(meal_date_id)
-JOIN
-    meal_description mde USING(meal_description_id)
-JOIN
-    meal_person mpe USING(meal_person_id)
-LEFT JOIN
-    meal_photo mp USING(meal_photo_id)
-ORDER BY
-    date_of_meal DESC,
-    person"#
-            )
-            .fetch_all(postgres)
-            .await?),
-            None => Ok(sqlx::query_as!(
-                Self,
-                r#"
-SELECT
-    md.date_of_meal::text AS "date_of_meal!",
-    im.meal_category_id,
-    mpe.person as person,
-    im.restaurant::INT,
-    im.takeaway::INT,
-    im.vegetarian::INT,
-    mde.meal_description_id,
-    mp.photo_converted AS "photo_converted?",
-    NULL AS "photo_original?"
+    CASE WHEN $1::bool THEN mp.photo_original ELSE NULL END AS "photo_original?"
 FROM
     individual_meal im
 JOIN
@@ -228,28 +155,18 @@ JOIN
 LEFT JOIN
     meal_photo mp USING(meal_photo_id)
 WHERE
-    person = 'Jack'
+    $1::bool OR mpe.person = 'Jack'
 ORDER BY
-    date_of_meal DESC"#
-            )
-            .fetch_all(postgres)
-            .await?),
-        }
+    date_of_meal DESC,
+    person"#,
+            both.is_some()
+        )
+        .fetch_all(postgres)
+        .await?)
     }
 }
 
-#[allow(non_snake_case)]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct MealResponse {
-    #[serde(rename = "d")]
-    meal_descriptions: HashMap<i64, String>,
-    #[serde(rename = "c")]
-    meal_categories: HashMap<i64, (String, i64)>,
-    #[serde(rename = "m")]
-    meals: Vec<ModelDateMeal>,
-}
-
-impl MealResponse {
+impl MealInfo {
     /// Get the redis key for the meals data
     fn key(both: Option<()>) -> String {
         match both {
@@ -349,24 +266,30 @@ impl MealResponse {
         if let Some(cache) = Self::cache_get(redis, both).await? {
             Ok(cache)
         } else {
-            let mut date_meals: Vec<DateMeal> = vec![];
+            let mut meals_by_date: HashMap<String, DateMeal> = HashMap::new();
 
             for i in ModelDateMeal::get_all(postgres, both)
                 .await?
                 .into_iter()
                 .map(DateMeal::from)
             {
-                if let Some(given) = date_meals.iter_mut().find(|x| x.date == i.date) {
-                    if let Some(j) = i.Jack {
-                        given.Jack = Some(j);
+                match meals_by_date.entry(i.date.clone()) {
+                    Entry::Occupied(mut entry) => {
+                        let given = entry.get_mut();
+                        if let Some(j) = i.Jack {
+                            given.Jack = Some(j);
+                        }
+                        if let Some(d) = i.Dave {
+                            given.Dave = Some(d);
+                        }
                     }
-                    if let Some(d) = i.Dave {
-                        given.Dave = Some(d);
+                    Entry::Vacant(entry) => {
+                        entry.insert(i);
                     }
-                } else {
-                    date_meals.push(i);
                 }
             }
+            let mut date_meals = meals_by_date.into_values().collect::<Vec<DateMeal>>();
+            date_meals.sort_by(|a, b| b.date.cmp(&a.date));
             let meal_descriptions = MealInfo {
                 meal_descriptions: MealDescription::get(postgres, both).await?,
                 meal_categories: MealCategory::get(postgres, both).await?,

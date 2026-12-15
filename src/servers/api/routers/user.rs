@@ -21,7 +21,7 @@ use crate::{
     define_routes,
     emailer::{Email, EmailTemplate},
     helpers::{self, gen_random_hex},
-    servers::{Outgoing, authentication, get_cookie_ulid, ij, oj},
+    servers::{Outgoing, authentication, cookie_domain, get_cookie_ulid, ij, oj},
 };
 
 define_routes! {
@@ -97,10 +97,11 @@ impl UserRouter {
         if let Some(ulid) = get_cookie_ulid(&state, &jar) {
             RedisSession::delete(&state.redis, &ulid).await?;
         }
-        Ok((
-            axum::http::StatusCode::OK,
-            jar.remove(Cookie::from(C!(state.cookie_name))),
-        ))
+        let mut cookie = Cookie::from(C!(state.cookie_name));
+        if let Some(domain) = cookie_domain(&state.domain) {
+            cookie.set_domain(domain);
+        }
+        Ok((axum::http::StatusCode::OK, jar.remove(cookie)))
     }
 
     /// remove token from redis - used in 2fa setup process,
@@ -592,6 +593,19 @@ mod tests {
             .unwrap();
 
         assert_eq!(result.status(), StatusCode::OK);
+
+        let domain_of = |header: &str| {
+            header
+                .split(';')
+                .find_map(|part| part.trim().strip_prefix("Domain=").map(ToOwned::to_owned))
+        };
+        let signout_cookie = result
+            .headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert_eq!(domain_of(&authed_cookie), domain_of(signout_cookie));
 
         // assert redis has zero session keys in it
         let session_vec = get_keys(&test_setup.redis, "session::*").await;

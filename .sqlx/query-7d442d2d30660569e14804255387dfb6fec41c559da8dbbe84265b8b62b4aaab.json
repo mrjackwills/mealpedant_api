@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO meal_category(category, registered_user_id) VALUES(upper($1), $2) RETURNING meal_category_id AS id",
+  "query": "INSERT INTO meal_description(description, registered_user_id) VALUES($1, $2) ON CONFLICT (description) DO SELECT RETURNING meal_description_id AS id",
   "describe": {
     "columns": [
       {
@@ -9,8 +9,8 @@
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "meal_category",
-            "name": "meal_category_id"
+            "table": "meal_description",
+            "name": "meal_description_id"
           }
         }
       }
@@ -25,5 +25,5 @@
       false
     ]
   },
-  "hash": "79c62958c4919019b39f7a79bef69042f5125121418604262e78015575239365"
+  "hash": "7d442d2d30660569e14804255387dfb6fec41c559da8dbbe84265b8b62b4aaab"
 }

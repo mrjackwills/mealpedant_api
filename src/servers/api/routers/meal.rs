@@ -9,12 +9,13 @@ use crate::{
     C, S,
     api::{ApiRouter, ApiState},
     api_error::ApiError,
-    database::{FromModel, MealResponse, ModelMeal, ModelMissingFood, ModelUser},
+    database::{FromModel, ModelMeal, ModelMissingFood, ModelUser},
     define_routes,
     servers::{
         Outgoing,
         authentication::{authenticate_password_token, is_admin},
-        ij, oj,
+        ij,
+        oj::{self, MealInfo},
     },
 };
 
@@ -51,19 +52,39 @@ impl MealRouter {
         user: ModelUser,
         ij::IncomingJson(body): ij::IncomingJson<ij::MealPatch>,
     ) -> Result<axum::http::StatusCode, ApiError> {
-        match ModelMeal::get_by_date_person(&state.postgres, &body.meal.person, body.original_date)
-            .await?
+        match ModelMeal::get_by_date_person(
+            &state.postgres,
+            &body.original_person,
+            body.original_date,
+        )
+        .await?
         {
             // TODO need to delete image here
             Some(original_meal) => {
                 if ij::Meal::from_model(&original_meal)? == body.meal {
                     return Err(ApiError::InvalidValue(S!("no changes")));
                 }
-                ModelMeal::update(&state.postgres, &body.meal, &user, &original_meal).await?;
-                MealResponse::cache_delete(&state.redis).await?;
+                if (body.original_person != body.meal.person
+                    || body.original_date != body.meal.date)
+                    && ModelMeal::get_by_date_person(
+                        &state.postgres,
+                        &body.meal.person,
+                        body.meal.date,
+                    )
+                    .await?
+                    .is_some()
+                {
+                    return Err(ApiError::InvalidValue(S!(
+                        "Meal already exists on date and person given"
+                    )));
+                }
+                let removed_photo =
+                    ModelMeal::update(&state.postgres, &body.meal, &user, &original_meal).await?;
+                Self::delete_removed_photo(&state, removed_photo).await;
+                MealInfo::cache_delete(&state.redis).await?;
                 Ok(axum::http::StatusCode::OK)
             }
-            _ => Err(ApiError::InvalidValue(S!("unknown meal"))),
+            None => Err(ApiError::NotFound(S!("unknown meal"))),
         }
     }
 
@@ -83,7 +104,7 @@ impl MealRouter {
         } else {
             tokio::try_join!(
                 ModelMeal::insert(&state.postgres, &body, &user),
-                MealResponse::cache_delete(&state.redis)
+                MealInfo::cache_delete(&state.redis)
             )?;
             Ok(axum::http::StatusCode::OK)
         }
@@ -124,11 +145,26 @@ impl MealRouter {
         if !authenticate_password_token(&user, &body.password, body.token, &state.postgres).await? {
             return Err(ApiError::Authorization);
         }
-        tokio::try_join!(
-            ModelMeal::delete(&state.postgres, &person, date),
-            MealResponse::cache_delete(&state.redis)
-        )?;
+        let removed_photo = ModelMeal::delete(&state.postgres, &person, date).await?;
+        Self::delete_removed_photo(&state, removed_photo).await;
+        MealInfo::cache_delete(&state.redis).await?;
         Ok(axum::http::StatusCode::OK)
+    }
+
+    /// Delete the photo files whose database rows were removed
+    async fn delete_removed_photo(state: &ApiState, photo: Option<(String, String)>) {
+        let Some((converted, original)) = photo else {
+            return;
+        };
+        match (
+            ij::PhotoName::try_from(original),
+            ij::PhotoName::try_from(converted),
+        ) {
+            (Ok(original), Ok(converted)) => {
+                state.photo_env.remove_photo_pair(original, converted).await;
+            }
+            _ => tracing::error!("invalid photo name returned from delete_empty"),
+        }
     }
 }
 
@@ -396,6 +432,7 @@ mod tests {
 
         let body = TestBodyMealPatch {
             original_date: C!(body.date),
+            original_person: C!(body.person),
             meal: body,
         };
 
@@ -449,6 +486,7 @@ mod tests {
 
         let new_body = TestBodyMealPatch {
             original_date: C!(body.date),
+            original_person: C!(body.person),
             meal: new_meal,
         };
 

@@ -19,34 +19,31 @@ impl RateLimit {
         RedisKey::RateLimitEmail(email).to_string()
     }
 
+    /// Keep the value after the second separator, including any later `::`
+    fn key_value(key: &str) -> String {
+        key.splitn(3, "::").nth(2).unwrap_or_default().to_owned()
+    }
+
     /// Check an incoming request to see if it is ratelimited or not
     pub async fn check(redis: &Pool, ip: IpAddr, ulid: Option<Ulid>) -> Result<(), ApiError> {
         let (limits, key) = if let Some(ulid) = ulid
             && let Some(session) = RedisSession::exists(redis, &ulid).await?
         {
-            // ideally we'd want to check if an admin user here, maybe load that into the session?
-            // then would need to removed it when admin user status gets revoked
             ((1000, 500), Self::key_email(session.email))
         } else {
             ((400, 200), Self::key_ip(ip))
         };
 
-        // Atomic: INCR returns the running total for this key in one round-trip,
-        // so concurrent requests no longer observe a stale pre-increment count.
         let count = redis.incr::<usize, _>(&key).await?;
 
-        // First request in a window starts the 60s TTL.
         if count == 1 {
             redis.expire::<(), _>(&key, ONE_MINUTE_AS_SEC, None).await?;
             return Ok(());
         }
-        // The request that crosses the short limit locks the key for 1 minute.
         if count == limits.1 + 1 {
             redis.expire::<(), _>(&key, ONE_MINUTE_AS_SEC, None).await?;
             return Err(ApiError::RateLimited(ONE_MINUTE_AS_SEC));
         }
-        // Over the short limit: escalate to the 5-minute lock once the big limit
-        // is reached, otherwise keep rejecting on the remaining TTL.
         if count > limits.1 + 1 {
             if count > limits.0 {
                 redis
@@ -69,7 +66,7 @@ impl RateLimit {
                 for i in page {
                     let key = i.as_str().unwrap_or_default().to_owned();
                     let points = redis.get(&key).await?;
-                    let key = key.split("::").skip(2).take(1).collect::<String>();
+                    let key = Self::key_value(&key);
                     output.push(Limit { key, points });
                 }
             }
@@ -87,5 +84,24 @@ impl RateLimit {
 
         redis.del::<(), _>(key.clone()).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RateLimit;
+
+    #[test]
+    fn key_value_keeps_the_full_value() {
+        assert_eq!(
+            RateLimit::key_value("ratelimit::ip::127.0.0.1"),
+            "127.0.0.1"
+        );
+        assert_eq!(
+            RateLimit::key_value("ratelimit::ip::2001:db8::1"),
+            "2001:db8::1"
+        );
+        assert_eq!(RateLimit::key_value("ratelimit::email::a@b.com"), "a@b.com");
+        assert_eq!(RateLimit::key_value(""), "");
     }
 }

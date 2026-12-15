@@ -5,8 +5,9 @@ use crate::{
     parse_env::AppEnv,
     servers::api::get_log_names,
 };
-use std::{fmt, fs::Permissions, os::unix::fs::PermissionsExt, path::PathBuf, process::ExitStatus};
+use std::{fmt, io::ErrorKind, path::PathBuf, process::ExitStatus};
 use tokio::io::AsyncWriteExt;
+use tracing::error;
 
 #[derive(Debug, Clone)]
 pub struct BackupEnv {
@@ -101,15 +102,33 @@ impl fmt::Display for Programs {
     }
 }
 
-/// write to ~/.pgpass
-/// set chmod 600
-async fn write_pgpass(backup_env: &BackupEnv) -> Result<(), ApiError> {
-    let Some(file_path) = directories::BaseDirs::new() else {
-        return Err(ApiError::Internal(S!("home_dir")));
-    };
-    let file_path = file_path.home_dir().join(".pgpass");
+/// Remove the temporary pgpass file when it goes out of scope
+struct PgpassGuard {
+    path: PathBuf,
+}
 
-    let mut file = tokio::fs::File::create_new(&file_path).await?;
+impl Drop for PgpassGuard {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_file(&self.path)
+            && e.kind() != ErrorKind::NotFound
+        {
+            error!(%e, "unable to remove temporary pgpass file");
+        }
+    }
+}
+
+/// Write a temporary pgpass file with 0o600 permissions
+async fn write_pgpass(backup_env: &BackupEnv, temp_dir: &str) -> Result<PgpassGuard, ApiError> {
+    let file_path = PathBuf::from(temp_dir).join("pgpass");
+
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file_path)
+        .await?;
+    let guard = PgpassGuard { path: file_path };
+
     file.write_all(
         format!(
             "{}:{}:{}:{}:{}",
@@ -123,8 +142,7 @@ async fn write_pgpass(backup_env: &BackupEnv) -> Result<(), ApiError> {
     )
     .await?;
     file.flush().await?;
-    file.set_permissions(Permissions::from_mode(0o600)).await?;
-    Ok(())
+    Ok(guard)
 }
 
 /// Use pg_dump to create a .tar backup of the database, then gzip result
@@ -146,9 +164,10 @@ async fn pg_dump(backup_env: &BackupEnv, temp_dir: &str) -> Result<ExitStatus, A
         "-f",
         &pg_dump_tar,
     ];
-    write_pgpass(backup_env).await.ok();
+    let pgpass = write_pgpass(backup_env, temp_dir).await?;
     let dump = tokio::process::Command::new(Programs::PgDump.to_string())
         .args(pg_dump_args)
+        .env("PGPASSFILE", &pgpass.path)
         .spawn()?
         .wait()
         .await?;
@@ -379,9 +398,44 @@ pub async fn create_backup(
 #[cfg(test)]
 #[expect(clippy::unwrap_used)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use crate::servers::api_tests::setup;
 
     use super::*;
+
+    #[tokio::test]
+    async fn pgpass_is_private_and_removed_on_drop() {
+        let temp_dir = std::env::temp_dir().join(gen_random_hex(8));
+        std::fs::create_dir(&temp_dir).unwrap();
+        let backup_env = BackupEnv {
+            backup_age: String::new(),
+            location_backup: String::new(),
+            location_logs: String::new(),
+            location_redis: String::new(),
+            location_public: String::new(),
+            location_photo_original: String::new(),
+            location_photo_converted: String::new(),
+            location_temp: String::new(),
+            pg_database: String::from("db"),
+            pg_host: String::from("localhost"),
+            pg_password: String::from("secret"),
+            pg_port: 5432,
+            pg_user: String::from("user"),
+        };
+
+        let path = {
+            let guard = write_pgpass(&backup_env, &temp_dir.display().to_string())
+                .await
+                .unwrap();
+            let mode = std::fs::metadata(&guard.path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            guard.path.clone()
+        };
+
+        assert!(!path.exists());
+        std::fs::remove_dir_all(temp_dir).unwrap();
+    }
 
     #[tokio::test]
     async fn backup_sql_only() {

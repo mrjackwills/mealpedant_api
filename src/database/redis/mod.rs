@@ -14,6 +14,7 @@ pub use redis_two_fa::RedisTwoFASetup;
 
 const ONE_MINUTE_AS_SEC: i64 = 60;
 const ONE_HOUR_AS_SEC: i64 = ONE_MINUTE_AS_SEC * 60;
+pub const ONE_DAY_AS_SEC: i64 = ONE_HOUR_AS_SEC * 24;
 pub const HASH_FIELD: &str = "data";
 
 #[derive(Debug, Clone)]

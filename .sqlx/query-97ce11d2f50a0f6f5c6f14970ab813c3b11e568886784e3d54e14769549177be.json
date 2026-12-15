@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\nSELECT\n    md.date_of_meal::text AS \"date_of_meal!\",\n    im.meal_category_id,\n    mpe.person as person,\n    im.restaurant::INT,\n    im.takeaway::INT,\n    im.vegetarian::INT,\n    mde.meal_description_id,\n    mp.photo_converted AS \"photo_converted?\",\n    NULL AS \"photo_original?\"\nFROM\n    individual_meal im\nJOIN\n    meal_date md USING(meal_date_id)\nJOIN\n    meal_description mde USING(meal_description_id)\nJOIN\n    meal_person mpe USING(meal_person_id)\nLEFT JOIN\n    meal_photo mp USING(meal_photo_id)\nWHERE\n    person = 'Jack'\nORDER BY\n    date_of_meal DESC",
+  "query": "\nSELECT\n    md.date_of_meal::text AS \"date_of_meal!\",\n    im.meal_category_id,\n    mpe.person as person,\n    im.restaurant::INT,\n    im.takeaway::INT,\n    im.vegetarian::INT,\n    mde.meal_description_id,\n    mp.photo_converted AS \"photo_converted?\",\n    CASE WHEN $1::bool THEN mp.photo_original ELSE NULL END AS \"photo_original?\"\nFROM\n    individual_meal im\nJOIN\n    meal_date md USING(meal_date_id)\nJOIN\n    meal_description mde USING(meal_description_id)\nJOIN\n    meal_person mpe USING(meal_person_id)\nLEFT JOIN\n    meal_photo mp USING(meal_photo_id)\nWHERE\n    $1::bool OR mpe.person = 'Jack'\nORDER BY\n    date_of_meal DESC,\n    person",
   "describe": {
     "columns": [
       {
@@ -79,7 +79,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Bool"
+      ]
     },
     "nullable": [
       null,
@@ -93,5 +95,5 @@
       null
     ]
   },
-  "hash": "f70ef997b30e95b6db664fc96c481cee5e49b63516fd0e0c192960e7741231a0"
+  "hash": "97ce11d2f50a0f6f5c6f14970ab813c3b11e568886784e3d54e14769549177be"
 }

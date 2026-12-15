@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE password_reset SET consumed = 'true' WHERE registered_user_id = $1 AND consumed IS NOT TRUE",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "551ea3528378398773bf61105b3416a65fbd1ab1a63b560e98f8dc5254ee791f"
+}

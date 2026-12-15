@@ -1,10 +1,10 @@
 use std::fmt;
 use tower_http::limit::RequestBodyLimitLayer;
-use tracing::error;
 
 use crate::{
     C, S,
     api_error::ApiError,
+    database::admin_queries,
     define_routes,
     photo_convertor::{Photo, PhotoConvertor},
     servers::{
@@ -117,18 +117,22 @@ impl PhotoRouter {
         State(state): State<ApiState>,
         ij::IncomingJson(body): ij::IncomingJson<ij::BothPhoto>,
     ) -> Result<axum::http::StatusCode, ApiError> {
-        // this can be an issue regarding body length?
-        let converted_path = state.photo_env.get_pathbuff(body.converted);
-        let original_path = state.photo_env.get_pathbuff(body.original);
-        for path in [original_path, converted_path] {
-            match tokio::fs::remove_file(path).await {
-                Ok(()) => (),
-                Err(e) => {
-                    error!(%e);
-                    return Err(ApiError::InvalidValue(S!("unknown image")));
-                }
-            }
+        if admin_queries::ActivePhoto::in_use(&state.postgres, &body.original).await?
+            || admin_queries::ActivePhoto::in_use(&state.postgres, &body.converted).await?
+        {
+            return Err(ApiError::InvalidValue(S!("Photo in use")));
         }
+        let original_path = state.photo_env.get_pathbuff(C!(body.original));
+        let converted_path = state.photo_env.get_pathbuff(C!(body.converted));
+        if !tokio::fs::try_exists(&original_path).await?
+            || !tokio::fs::try_exists(&converted_path).await?
+        {
+            return Err(ApiError::NotFound(S!("unknown file")));
+        }
+        state
+            .photo_env
+            .remove_photo_pair(body.original, body.converted)
+            .await;
         Ok(axum::http::StatusCode::OK)
     }
 }
@@ -524,9 +528,9 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(result.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(result.status(), StatusCode::NOT_FOUND);
         let result = result.json::<Response>().await.unwrap().response;
-        assert_eq!(result, "unknown image");
+        assert_eq!(result, "unknown file");
     }
 
     #[tokio::test]

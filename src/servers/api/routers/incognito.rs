@@ -4,7 +4,7 @@ use axum_extra::extract::{
 };
 use cookie::time::Duration;
 use sqlx::PgPool;
-use std::fmt;
+use std::{fmt, time::Instant};
 use ulid::Ulid;
 
 use crate::{
@@ -12,16 +12,17 @@ use crate::{
     api_error::ApiError,
     argon::ArgonHash,
     database::{
-        MealResponse, ModelBannedEmail, ModelLogin, ModelPasswordReset, ModelUser,
-        ModelUserAgentIp, RedisNewUser, RedisSession,
+        ModelBannedEmail, ModelLogin, ModelPasswordReset, ModelUser, ModelUserAgentIp,
+        RedisNewUser, RedisSession,
     },
     define_routes,
     emailer::{Email, EmailTemplate},
-    helpers::{self, calc_uptime, gen_random_hex, xor},
+    helpers::{self, calc_uptime, gen_random_hex, random_sleep, xor},
     servers::{
         Outgoing,
         api::{ApiRouter, ApiState},
         authentication::{authenticate_signin, authenticate_token, not_authenticated},
+        cookie_domain,
         deserializer::IncomingDeserializer,
         get_cookie_ulid, ij,
         oj::{self, MealInfo},
@@ -114,18 +115,14 @@ impl IncognitoRouter {
     async fn meals_get(State(state): State<ApiState>) -> Result<Outgoing<MealInfo>, ApiError> {
         Ok((
             axum::http::StatusCode::OK,
-            oj::OutgoingJson::new(
-                MealResponse::get_all(&state.postgres, &state.redis, None).await?,
-            ),
+            oj::OutgoingJson::new(MealInfo::get_all(&state.postgres, &state.redis, None).await?),
         ))
     }
 
     async fn hash_get(State(state): State<ApiState>) -> Result<Outgoing<String>, ApiError> {
         Ok((
             axum::http::StatusCode::OK,
-            oj::OutgoingJson::new(
-                MealResponse::get_hash(&state.postgres, &state.redis, None).await?,
-            ),
+            oj::OutgoingJson::new(MealInfo::get_hash(&state.postgres, &state.redis, None).await?),
         ))
     }
 
@@ -201,14 +198,13 @@ impl IncognitoRouter {
 
                 let password_hash = ArgonHash::new(C!(body.password)).await?;
 
-                tokio::try_join!(
-                    ModelUser::update_password(
-                        &state.postgres,
-                        reset_user.registered_user_id,
-                        password_hash
-                    ),
-                    ModelPasswordReset::consume(&state.postgres, reset_user.password_reset_id)
-                )?;
+                ModelPasswordReset::consume_and_set_password(
+                    &state.postgres,
+                    reset_user.password_reset_id,
+                    reset_user.registered_user_id,
+                    &password_hash,
+                )
+                .await?;
 
                 Email::new(
                     &reset_user.full_name,
@@ -279,129 +275,141 @@ impl IncognitoRouter {
         }
     }
 
+    /// Wait so that the total time since `start` lands in 750..=1500 ms.
+    /// Do not wait if `start` is already older than 1500 ms.
+    async fn signin_wait(start: Instant) {
+        let el = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if el < 1500 {
+            random_sleep(750u64.saturating_sub(el), 1500 - el).await;
+        }
+    }
+
+    /// Add an invalid sign attempt in db, and add a random wait
     async fn invalid_signin(
         postgres: &PgPool,
         registered_user_id: i64,
         useragent_ip: ModelUserAgentIp,
+        start: Instant,
     ) -> Result<ApiError, ApiError> {
         ModelLogin::insert(postgres, registered_user_id, useragent_ip, false, None).await?;
+        Self::signin_wait(start).await;
         Ok(ApiError::Authorization)
     }
 
     // this is where one needs to check password, token, create session, create cookie,
     // Redirect to /user, so can get user object?
+    // #[axum::debug_handler]
     async fn signin_post(
         State(state): State<ApiState>,
         useragent_ip: ModelUserAgentIp,
         jar: PrivateCookieJar,
         ij::IncomingJson(body): ij::IncomingJson<ij::Signin>,
     ) -> Result<impl IntoResponse, ApiError> {
+        let start = std::time::Instant::now();
+
         // If front end and back end out of sync, and front end user has an api cookie, but not front-end authed, delete server cookie api session
         if let Some(ulid) = get_cookie_ulid(&state, &jar) {
             RedisSession::delete(&state.redis, &ulid).await?;
         }
 
-        match ModelUser::get(&state.postgres, &body.email).await? {
-            Some(user) => {
-                // Email user that account is blocked
-                if user.login_attempt_number == 19 {
-                    Email::new(
-                        &user.full_name,
-                        &user.email,
-                        EmailTemplate::AccountLocked,
-                        &state.email_env,
-                    )
-                    .send();
-                }
-
-                // Don't allow blocked accounts to even try to authenticate
-                if user.login_attempt_number >= 19 {
-                    return Err(Self::invalid_signin(
-                        &state.postgres,
-                        user.registered_user_id,
-                        useragent_ip,
-                    )
-                    .await?);
-                }
-
-                // If twofa token required, but not sent, 202 response - as long as password is valid
-                if user.two_fa_secret.is_some() && body.token.is_none() {
-                    if crate::argon::verify_password(&body.password, user.get_password_hash())
-                        .await?
-                    {
-                        ModelLogin::insert(
-                            &state.postgres,
-                            user.registered_user_id,
-                            useragent_ip,
-                            false,
-                            None,
-                        )
-                        .await?;
-                        // So that the function return type can be strict
-                        // need to included two_backup as a bool
-                        return Ok((
-                            axum::http::StatusCode::ACCEPTED,
-                            oj::OutgoingJson::new(oj::SigninAccepted {
-                                two_fa_backup: user.two_fa_backup_count > 0,
-                            }),
-                        )
-                            .into_response());
-                    }
-                    return Err(Self::invalid_signin(
-                        &state.postgres,
-                        user.registered_user_id,
-                        useragent_ip,
-                    )
-                    .await?);
-                }
-
-                if !authenticate_signin(&user, &body.password, body.token, &state.postgres).await? {
-                    return Err(Self::invalid_signin(
-                        &state.postgres,
-                        user.registered_user_id,
-                        useragent_ip,
-                    )
-                    .await?);
-                }
-
-                let ulid = Ulid::generate();
-                ModelLogin::insert(
-                    &state.postgres,
-                    user.registered_user_id,
-                    useragent_ip,
-                    true,
-                    Some(ulid),
-                )
-                .await?;
-
-                let ttl = if body.remember {
-                    Duration::days(7 * 4 * 6)
-                } else {
-                    Duration::hours(6)
-                };
-
-                let mut cookie = Cookie::new(C!(state.cookie_name), ulid.to_string());
-                if let Some(host) = state.domain.host_str() {
-                    cookie.set_domain(host.to_owned());
-                }
-                cookie.set_path("/");
-                cookie.set_secure(state.run_mode.is_production());
-                cookie.set_same_site(SameSite::Strict);
-                cookie.set_http_only(true);
-                cookie.set_max_age(ttl);
-
-                RedisSession::new(user.registered_user_id, &user.email)
-                    .insert(&state.redis, ttl, ulid)
-                    .await?;
-                Ok(jar.add(cookie).into_response())
-            }
-            _ => {
-                // No known user
-                // Add an artificial delay? Of between 500ms and 1500ms?
-                Err(ApiError::Authorization)
-            }
+        let Some(user) = ModelUser::get(&state.postgres, &body.email).await? else {
+            Self::signin_wait(start).await;
+            return Err(ApiError::Authorization);
+        };
+        // Email user that account is blocked
+        if user.login_attempt_number == 19 {
+            Email::new(
+                &user.full_name,
+                &user.email,
+                EmailTemplate::AccountLocked,
+                &state.email_env,
+            )
+            .send();
         }
+
+        // Don't allow blocked accounts to even try to authenticate
+        if user.login_attempt_number >= 19 {
+            return Err(Self::invalid_signin(
+                &state.postgres,
+                user.registered_user_id,
+                useragent_ip,
+                start,
+            )
+            .await?);
+        }
+
+        // If twofa token required, but not sent, 202 response - as long as password is valid
+        if user.two_fa_secret.is_some() && body.token.is_none() {
+            if crate::argon::verify_password(&body.password, user.get_password_hash()).await? {
+                // So that the function return type can be strict
+                // need to included two_backup as a bool
+                return Ok((
+                    axum::http::StatusCode::ACCEPTED,
+                    oj::OutgoingJson::new(oj::SigninAccepted {
+                        two_fa_backup: user.two_fa_backup_count > 0,
+                    }),
+                )
+                    .into_response());
+            }
+            return Err(Self::invalid_signin(
+                &state.postgres,
+                user.registered_user_id,
+                useragent_ip,
+                start,
+            )
+            .await?);
+        }
+
+        if !authenticate_signin(&user, &body.password, body.token, &state.postgres).await? {
+            return Err(Self::invalid_signin(
+                &state.postgres,
+                user.registered_user_id,
+                useragent_ip,
+                start,
+            )
+            .await?);
+        }
+
+        let ulid = Ulid::generate();
+        ModelLogin::insert(
+            &state.postgres,
+            user.registered_user_id,
+            useragent_ip,
+            true,
+            Some(ulid),
+        )
+        .await?;
+
+        let ttl = if body.remember {
+            Duration::days(7 * 4 * 6)
+        } else {
+            Duration::hours(6)
+        };
+
+        let mut cookie = Cookie::new(C!(state.cookie_name), ulid.to_string());
+
+        if let Some(domain) = cookie_domain(&state.domain) {
+            cookie.set_domain(domain);
+        }
+        cookie.set_path("/");
+        cookie.set_secure(state.run_mode.is_production());
+        cookie.set_same_site(SameSite::Strict);
+        cookie.set_http_only(true);
+        cookie.set_max_age(ttl);
+
+        RedisSession::new(user.registered_user_id, &user.email)
+            .insert(&state.redis, ttl, ulid)
+            .await?;
+        Ok(jar.add(cookie).into_response())
     }
+
+    // _ => {
+    // random_sleep(750, 1500).await;
+    // No known user
+    // Add an artificial delay? Of between 500ms and 1500ms?
+    // random_sleep(750, 1500).await
+    // if wrong, sleep for some period of time?
+    // }
 
     async fn register_post(
         State(state): State<ApiState>,
@@ -421,8 +429,13 @@ impl IncognitoRouter {
             ));
         }
 
-        // Check if password is exposed in HIBP
-        if helpers::pwned_password(&body.password).await? {
+        // Check if password is exposed in HIBP or contains the email address
+        if helpers::pwned_password(&body.password).await?
+            || body
+                .password
+                .to_lowercase()
+                .contains(&body.email.trim().to_lowercase())
+        {
             return Err(ApiError::InvalidValue(
                 IncognitoResponse::UnsafePassword.to_string(),
             ));
@@ -478,6 +491,7 @@ mod tests {
         Response, TEST_EMAIL, TEST_PASSWORD, TEST_PASSWORD_HASH, TestSetup, base_url, get_keys,
         start_both_servers,
     };
+    use crate::servers::cookie_domain;
     use crate::servers::deserializer::IncomingDeserializer;
     use crate::{C, S, sleep, tmp_file};
 
@@ -607,6 +621,45 @@ mod tests {
             "ILOVEYOU1234",
             &test_setup.app_env.invite,
             TEST_EMAIL,
+        );
+        let result = client.post(&url).json(&body).send().await;
+        assert!(result.is_ok());
+        let result = result.unwrap();
+        assert_eq!(result.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            result.json::<Response>().await.unwrap().response,
+            "unsafe password"
+        );
+    }
+
+    #[tokio::test]
+    /// Test that a password can't contain users email
+    async fn api_router_incognito_register_email_password() {
+        let test_setup = start_both_servers().await;
+        let client = reqwest::Client::new();
+        let url = format!("{}/incognito/register", base_url(&test_setup.app_env));
+
+        let body = TestSetup::gen_register_body(
+            "name",
+            format!("{}{TEST_EMAIL}", gen_random_hex(4)).as_str(),
+            &test_setup.app_env.invite,
+            TEST_EMAIL,
+        );
+        let result = client.post(&url).json(&body).send().await;
+        assert!(result.is_ok());
+        let result = result.unwrap();
+        assert_eq!(result.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            result.json::<Response>().await.unwrap().response,
+            "unsafe password"
+        );
+
+        // Case insensitive
+        let body = TestSetup::gen_register_body(
+            "name",
+            format!("{}{TEST_EMAIL}", gen_random_hex(4)).as_str(),
+            &test_setup.app_env.invite,
+            &TEST_EMAIL.to_uppercase(),
         );
         let result = client.post(&url).json(&body).send().await;
         assert!(result.is_ok());
@@ -1540,9 +1593,38 @@ mod tests {
 
         assert_eq!(result["two_fa_backup"], false);
 
-        // Login count should increase on a 202 response
+        // A valid password without a token must not increase the login attempt count
         let login_count = ModelLogin::get(&test_setup.postgres, user.registered_user_id).await;
-        assert_eq!(login_count.unwrap().unwrap().login_attempt_number, 1);
+        assert!(login_count.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    /// Repeated abandoned 2FA prompts must not lock the account
+    async fn api_router_incognito_signin_post_19_abandoned_two_fa_no_lock() {
+        let mut test_setup = start_both_servers().await;
+        test_setup.insert_test_user().await;
+        test_setup.insert_two_fa().await;
+        let client = reqwest::Client::new();
+        let user = test_setup.get_model_user().await.unwrap();
+
+        let url = format!("{}/incognito/signin", base_url(&test_setup.app_env));
+        let body = TestSetup::gen_signin_body(None, None, None, None);
+
+        for _ in 0..19 {
+            let result = client.post(&url).json(&body).send().await.unwrap();
+            assert_eq!(result.status(), StatusCode::ACCEPTED);
+        }
+
+        let login_count = ModelLogin::get(&test_setup.postgres, user.registered_user_id).await;
+        assert!(login_count.unwrap().is_none());
+
+        let user = test_setup.get_model_user().await.unwrap();
+        assert_eq!(user.login_attempt_number, 0);
+
+        let valid_token = test_setup.get_valid_token();
+        let body = TestSetup::gen_signin_body(None, None, Some(valid_token), None);
+        let result = client.post(&url).json(&body).send().await.unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -1708,9 +1790,10 @@ mod tests {
                 .or_else(|| part.strip_prefix("domain="))
         });
 
-        // The Domain attribute must exactly match the host of the configured origin
-        let expected_host = test_setup.app_env.fully_qualified_domain.host_str();
-        assert_eq!(domain, expected_host);
+        // The Domain attribute must be the apex host of the configured origin,
+        // i.e. any leading "www." is stripped
+        let expected_host = cookie_domain(&test_setup.app_env.fully_qualified_domain);
+        assert_eq!(domain, expected_host.as_deref());
     }
 
     #[tokio::test]
@@ -1733,19 +1816,13 @@ mod tests {
         assert!(cookie.is_some());
 
         let cookie = cookie.unwrap();
-        assert!(
-            cookie.to_str().unwrap().contains(
-                format!(
-                    "HttpOnly; SameSite=Strict; Path=/; Domain={}; Max-Age=21600",
-                    test_setup
-                        .app_env
-                        .fully_qualified_domain
-                        .host_str()
-                        .unwrap()
-                )
-                .as_str()
-            )
-        );
+        let expected_domain = cookie_domain(&test_setup.app_env.fully_qualified_domain);
+        let mut expected_cookie = String::from("HttpOnly; SameSite=Strict; Path=/");
+        if let Some(domain) = expected_domain {
+            expected_cookie.push_str(&format!("; Domain={domain}"));
+        }
+        expected_cookie.push_str("; Max-Age=21600");
+        assert!(cookie.to_str().unwrap().contains(&expected_cookie));
 
         // Assert session in db
         let session_vec = get_keys(&test_setup.redis, "session::*").await;

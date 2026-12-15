@@ -12,7 +12,7 @@ use std::fmt;
 
 pub use admin::admin_queries;
 pub use model_banned_email::ModelBannedEmail;
-pub use model_food::{MealResponse, ModelDateMeal, ModelMissingFood};
+pub use model_food::{ModelDateMeal, ModelMissingFood};
 pub use model_ip_user_agent::ModelUserAgentIp;
 pub use model_login::ModelLogin;
 pub use model_meal::ModelMeal;
@@ -54,7 +54,7 @@ impl TryFrom<&str> for Person {
         match x {
             "Dave" => Ok(Self::Dave),
             "Jack" => Ok(Self::Jack),
-            _ => Err(ApiError::Internal(S!("from person"))),
+            _ => Err(ApiError::InvalidValue(S!("from person"))),
         }
     }
 }

@@ -1,6 +1,6 @@
 use crate::api_error::ApiError;
-use jiff::{Timestamp, Zoned, civil::Date, tz::TimeZone};
-use rand::Rng;
+use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
+use rand::RngExt;
 use std::time::SystemTime;
 
 const HEX_CHARS: &[u8; 16] = b"ABCDEF0123456789";
@@ -20,8 +20,8 @@ pub const fn genesis_date() -> Date {
 }
 
 /// Get the current UTC time
-pub fn now_utc() -> Zoned {
-    Timestamp::now().to_zoned(TimeZone::UTC)
+pub fn now_utc() -> ZonedDateTime {
+    Timestamp::now().to_zoned_datetime(TimeZone::UTC)
 }
 /// use app_env.start_time to work out how long the application has been running for, in seconds
 pub fn calc_uptime(start_time: SystemTime) -> u64 {
@@ -31,13 +31,21 @@ pub fn calc_uptime(start_time: SystemTime) -> u64 {
 }
 /// Generate a random, uppercase, hex string of length output_len
 pub fn gen_random_hex(output_len: u8) -> String {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     (0..output_len)
         .map(|_| {
-            let idx = rng.gen_range(0..HEX_CHARS.len());
+            let idx = rng.random_range(0..HEX_CHARS.len());
             HEX_CHARS[idx] as char
         })
         .collect::<String>()
+}
+
+/// Sleep for a random about of time from min to max ms
+pub async fn random_sleep(min_ms: u64, max_ms: u64) {
+    tokio::time::sleep(std::time::Duration::from_millis(rand::random_range(
+        min_ms..=max_ms,
+    )))
+    .await;
 }
 
 /// Check if two byte arrays match, rather than ==
