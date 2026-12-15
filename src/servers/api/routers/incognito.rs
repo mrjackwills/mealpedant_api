@@ -433,8 +433,13 @@ impl IncognitoRouter {
             ));
         }
 
-        // Check if password is exposed in HIBP
-        if helpers::pwned_password(&body.password).await? {
+        // Check if password is exposed in HIBP or contains the email address
+        if helpers::pwned_password(&body.password).await?
+            || body
+                .password
+                .to_lowercase()
+                .contains(&body.email.trim().to_lowercase())
+        {
             return Err(ApiError::InvalidValue(
                 IncognitoResponse::UnsafePassword.to_string(),
             ));
@@ -499,6 +504,7 @@ mod tests {
     use reqwest::StatusCode;
     use sqlx::PgPool;
     use std::collections::HashMap;
+    use std::hash::RandomState;
 
     /// Send a request to insert a password_reset
     async fn request_reset(app_env: &AppEnv, postgres: &PgPool) -> String {
@@ -620,6 +626,45 @@ mod tests {
             "ILOVEYOU1234",
             &test_setup.app_env.invite,
             TEST_EMAIL,
+        );
+        let result = client.post(&url).json(&body).send().await;
+        assert!(result.is_ok());
+        let result = result.unwrap();
+        assert_eq!(result.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            result.json::<Response>().await.unwrap().response,
+            "unsafe password"
+        );
+    }
+
+    #[tokio::test]
+    /// Test that a password can't contain users email
+    async fn api_router_incognito_register_email_password() {
+        let test_setup = start_both_servers().await;
+        let client = reqwest::Client::new();
+        let url = format!("{}/incognito/register", base_url(&test_setup.app_env));
+
+        let body = TestSetup::gen_register_body(
+            "name",
+            format!("{}{TEST_EMAIL}", gen_random_hex(4)).as_str(),
+            &test_setup.app_env.invite,
+            TEST_EMAIL,
+        );
+        let result = client.post(&url).json(&body).send().await;
+        assert!(result.is_ok());
+        let result = result.unwrap();
+        assert_eq!(result.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            result.json::<Response>().await.unwrap().response,
+            "unsafe password"
+        );
+
+        // Case insensitive
+        let body = TestSetup::gen_register_body(
+            "name",
+            format!("{}{TEST_EMAIL}", gen_random_hex(4)).as_str(),
+            &test_setup.app_env.invite,
+            &TEST_EMAIL.to_uppercase(),
         );
         let result = client.post(&url).json(&body).send().await;
         assert!(result.is_ok());
