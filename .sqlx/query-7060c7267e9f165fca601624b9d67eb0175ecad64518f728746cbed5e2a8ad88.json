@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\nSELECT DISTINCT\n    md.meal_description_id,\n    md.description AS \"description!\"\nFROM\n    meal_description md\nJOIN\n    individual_meal im USING(meal_description_id)\nJOIN\n    meal_person mpe USING(meal_person_id)\nORDER BY\n    md.meal_description_id DESC",
+  "query": "\nSELECT DISTINCT\n    md.meal_description_id,\n    md.description AS \"description!\"\nFROM\n    meal_description md\nJOIN\n    individual_meal im USING(meal_description_id)\nJOIN\n    meal_person mpe USING(meal_person_id)\nWHERE\n    $1::bool OR mpe.person = 'Jack'\nORDER BY\n    md.meal_description_id DESC",
   "describe": {
     "columns": [
       {
@@ -27,12 +27,14 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Bool"
+      ]
     },
     "nullable": [
       false,
       true
     ]
   },
-  "hash": "7e079f36455d8590c45ed540b290e6797e2fef4643085847cdf108022afcb814"
+  "hash": "7060c7267e9f165fca601624b9d67eb0175ecad64518f728746cbed5e2a8ad88"
 }

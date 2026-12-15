@@ -33,30 +33,9 @@ impl MealDescription {
         postgres: &PgPool,
         both: Option<()>,
     ) -> Result<HashMap<i64, String>, ApiError> {
-        let query = match both {
-            Some(()) => {
-                sqlx::query_as!(
-                    Self,
-                    r#"
-SELECT DISTINCT
-    md.meal_description_id,
-    md.description AS "description!"
-FROM
-    meal_description md
-JOIN
-    individual_meal im USING(meal_description_id)
-JOIN
-    meal_person mpe USING(meal_person_id)
-ORDER BY
-    md.meal_description_id DESC"#
-                )
-                .fetch_all(postgres)
-                .await
-            }
-            None => {
-                sqlx::query_as!(
-                    Self,
-                    r#"
+        let query = sqlx::query_as!(
+            Self,
+            r#"
 SELECT DISTINCT
     md.meal_description_id,
     md.description AS "description!"
@@ -67,16 +46,15 @@ JOIN
 JOIN
     meal_person mpe USING(meal_person_id)
 WHERE
-    mpe.person = 'Jack'
+    $1::bool OR mpe.person = 'Jack'
 ORDER BY
-    md.meal_description_id DESC"#
-                )
-                .fetch_all(postgres)
-                .await
-            }
-        };
+    md.meal_description_id DESC"#,
+            both.is_some()
+        )
+        .fetch_all(postgres)
+        .await?;
 
-        Ok(query?
+        Ok(query
             .into_iter()
             .map(|i| (i.meal_description_id, i.description))
             .collect::<HashMap<i64, String>>())
@@ -98,30 +76,9 @@ impl MealCategory {
         postgres: &PgPool,
         both: Option<()>,
     ) -> Result<HashMap<i64, String>, ApiError> {
-        let query = match both {
-            Some(()) => {
-                sqlx::query_as!(
-                    Self,
-                    r#"
-SELECT DISTINCT
-    im.meal_category_id AS category_id,
-    mc.category AS category
-FROM
-    individual_meal im
-JOIN
-    meal_category mc USING(meal_category_id)
-JOIN
-    meal_person mpe USING(meal_person_id)
-ORDER BY
-    category DESC"#
-                )
-                .fetch_all(postgres)
-                .await?
-            }
-            None => {
-                sqlx::query_as!(
-                    Self,
-                    r#"
+        let query = sqlx::query_as!(
+            Self,
+            r#"
 SELECT DISTINCT
     im.meal_category_id AS category_id,
     mc.category AS category
@@ -132,14 +89,14 @@ JOIN
 JOIN
     meal_person mpe USING(meal_person_id)
 WHERE
-    mpe.person = 'Jack'
+    $1::bool OR mpe.person = 'Jack'
 ORDER BY
-    category DESC"#
-                )
-                .fetch_all(postgres)
-                .await?
-            }
-        };
+    category DESC"#,
+            both.is_some()
+        )
+        .fetch_all(postgres)
+        .await?;
+
         Ok(query
             .into_iter()
             .map(|i| (i.category_id, i.category))
@@ -174,10 +131,9 @@ impl ModelDateMeal {
     /// if both is Some(()), search for meals from both Jack and Dave, else just Jack
     /// the "x?" is a temporary fix due to a bug in the the sqlx query_as! macrock
     pub async fn get_all(postgres: &PgPool, both: Option<()>) -> Result<Vec<Self>, ApiError> {
-        match both {
-            Some(()) => Ok(sqlx::query_as!(
-                Self,
-                r#"
+        Ok(sqlx::query_as!(
+            Self,
+            r#"
 SELECT
     md.date_of_meal::text AS "date_of_meal!",
     im.meal_category_id,
@@ -187,36 +143,7 @@ SELECT
     im.vegetarian::INT,
     mde.meal_description_id,
     mp.photo_converted AS "photo_converted?",
-    mp.photo_original AS "photo_original?"
-FROM
-    individual_meal im
-JOIN
-    meal_date md USING(meal_date_id)
-JOIN
-    meal_description mde USING(meal_description_id)
-JOIN
-    meal_person mpe USING(meal_person_id)
-LEFT JOIN
-    meal_photo mp USING(meal_photo_id)
-ORDER BY
-    date_of_meal DESC,
-    person"#
-            )
-            .fetch_all(postgres)
-            .await?),
-            None => Ok(sqlx::query_as!(
-                Self,
-                r#"
-SELECT
-    md.date_of_meal::text AS "date_of_meal!",
-    im.meal_category_id,
-    mpe.person as person,
-    im.restaurant::INT,
-    im.takeaway::INT,
-    im.vegetarian::INT,
-    mde.meal_description_id,
-    mp.photo_converted AS "photo_converted?",
-    NULL AS "photo_original?"
+    CASE WHEN $1::bool THEN mp.photo_original ELSE NULL END AS "photo_original?"
 FROM
     individual_meal im
 JOIN
@@ -228,13 +155,14 @@ JOIN
 LEFT JOIN
     meal_photo mp USING(meal_photo_id)
 WHERE
-    person = 'Jack'
+    $1::bool OR mpe.person = 'Jack'
 ORDER BY
-    date_of_meal DESC"#
-            )
-            .fetch_all(postgres)
-            .await?),
-        }
+    date_of_meal DESC,
+    person"#,
+            both.is_some()
+        )
+        .fetch_all(postgres)
+        .await?)
     }
 }
 
