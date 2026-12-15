@@ -104,6 +104,11 @@ pub mod ij {
                 }
             }
         }
+
+        /// Check the photo person char matches the meal person
+        pub fn matches_person(&self, person: &Person) -> bool {
+            self.is_dave() == matches!(person, Person::Dave)
+        }
         /// Verify that a string matches the expected format
         pub fn valid_name(file_name: String) -> Option<Self> {
             if !file_name.is_ascii() {
@@ -343,25 +348,78 @@ pub mod ij {
     }
 
     #[derive(Debug, Deserialize, PartialEq, Eq, Clone)]
-    #[serde(deny_unknown_fields)]
+    #[serde(try_from = "MealInput")]
     pub struct Meal {
-        #[serde(deserialize_with = "is::date")]
         pub date: Date,
-        #[serde(deserialize_with = "is::trimmed")]
         pub category: String,
-        #[serde(deserialize_with = "is::person")]
         pub person: Person,
         pub restaurant: bool,
         pub takeaway: bool,
         pub vegetarian: bool,
-        #[serde(deserialize_with = "is::trimmed")]
         pub description: String,
-        #[serde(deserialize_with = "is::option_photo_name_hex")]
-        #[serde(default)]
         pub photo_original: Option<PhotoName>,
+        pub photo_converted: Option<PhotoName>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct MealInput {
+        #[serde(deserialize_with = "is::date")]
+        date: Date,
+        #[serde(deserialize_with = "is::trimmed")]
+        category: String,
+        #[serde(deserialize_with = "is::person")]
+        person: Person,
+        restaurant: bool,
+        takeaway: bool,
+        vegetarian: bool,
+        #[serde(deserialize_with = "is::trimmed")]
+        description: String,
         #[serde(deserialize_with = "is::option_photo_name_hex")]
         #[serde(default)]
-        pub photo_converted: Option<PhotoName>,
+        photo_original: Option<PhotoName>,
+        #[serde(deserialize_with = "is::option_photo_name_hex")]
+        #[serde(default)]
+        photo_converted: Option<PhotoName>,
+    }
+
+    impl Meal {
+        /// Return the photo pair when both fields are set and match the meal person
+        pub fn photo_pair(&self) -> Result<Option<(&PhotoName, &PhotoName)>, &'static str> {
+            match (&self.photo_original, &self.photo_converted) {
+                (None, None) => Ok(None),
+                (Some(original), Some(converted)) => {
+                    if original.matches_person(&self.person)
+                        && converted.matches_person(&self.person)
+                    {
+                        Ok(Some((original, converted)))
+                    } else {
+                        Err("photo_person")
+                    }
+                }
+                _ => Err("photo_pair"),
+            }
+        }
+    }
+
+    impl TryFrom<MealInput> for Meal {
+        type Error = String;
+
+        fn try_from(input: MealInput) -> Result<Self, Self::Error> {
+            let meal = Self {
+                date: input.date,
+                category: input.category,
+                person: input.person,
+                restaurant: input.restaurant,
+                takeaway: input.takeaway,
+                vegetarian: input.vegetarian,
+                description: input.description,
+                photo_original: input.photo_original,
+                photo_converted: input.photo_converted,
+            };
+            meal.photo_pair().map_err(|e| format!("meal: {e}"))?;
+            Ok(meal)
+        }
     }
 
     impl FromModel<ModelMeal> for Meal {
@@ -468,5 +526,53 @@ pub mod ij {
         pub line_two: Option<String>,
         pub button_text: Option<String>,
         pub link: Option<String>,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ij::Meal;
+
+    const ULID: &str = "01dxh6kawgcs6wbfxppqtryn7p";
+
+    fn meal_json(person: &str, original: Option<String>, converted: Option<String>) -> String {
+        let photo_original =
+            original.map_or_else(|| "null".to_owned(), |name| format!("\"{name}\""));
+        let photo_converted =
+            converted.map_or_else(|| "null".to_owned(), |name| format!("\"{name}\""));
+        format!(
+            r#"{{"date":"2020-01-01","category":"Breakfast","person":"{person}","restaurant":false,"takeaway":false,"vegetarian":false,"description":"Porridge","photo_original":{photo_original},"photo_converted":{photo_converted}}}"#
+        )
+    }
+
+    #[test]
+    fn meal_deserialize_photo_valid() {
+        let jack_photo = Some(format!("{ULID}10.jpg"));
+        let jack_converted = Some(format!("{ULID}11.webp"));
+        let raw = meal_json("Jack", jack_photo, jack_converted);
+        assert!(serde_json::from_str::<Meal>(&raw).is_ok());
+
+        let raw = meal_json("Jack", None, None);
+        assert!(serde_json::from_str::<Meal>(&raw).is_ok());
+    }
+
+    #[test]
+    fn meal_deserialize_photo_one_sided() {
+        let original = Some(format!("{ULID}10.jpg"));
+        assert!(serde_json::from_str::<Meal>(&meal_json("Jack", original, None)).is_err());
+
+        let converted = Some(format!("{ULID}11.webp"));
+        assert!(serde_json::from_str::<Meal>(&meal_json("Jack", None, converted)).is_err());
+    }
+
+    #[test]
+    fn meal_deserialize_photo_person_mismatch() {
+        let original = Some(format!("{ULID}10.jpg"));
+        let converted = Some(format!("{ULID}11.webp"));
+        assert!(serde_json::from_str::<Meal>(&meal_json("Dave", original, converted)).is_err());
+
+        let original = Some(format!("{ULID}00.jpg"));
+        let converted = Some(format!("{ULID}01.webp"));
+        assert!(serde_json::from_str::<Meal>(&meal_json("Dave", original, converted)).is_ok());
     }
 }

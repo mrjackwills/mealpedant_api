@@ -211,6 +211,9 @@ WHERE
         meal: &ij::Meal,
         user: &ModelUser,
     ) -> Result<(), ApiError> {
+        let photo_pair = meal
+            .photo_pair()
+            .map_err(|e| ApiError::InvalidValue(S!(e)))?;
         let mut transaction = postgres.begin().await?;
 
         let description_id = Self::insert_description(&mut transaction, meal, user).await?;
@@ -218,9 +221,7 @@ WHERE
         let date_id = Self::insert_date(&mut transaction, meal, user).await?;
         let meal_person_id = Self::insert_person(&mut transaction, meal, user).await?;
 
-        let photo_id = if let Some(converted) = &meal.photo_converted
-            && let Some(original) = &meal.photo_original
-        {
+        let photo_id = if let Some((original, converted)) = photo_pair {
             Some(Self::insert_photo(&mut transaction, converted, original, user).await?)
         } else {
             None
@@ -253,6 +254,9 @@ VALUES
         user: &ModelUser,
         original_meal: &Self,
     ) -> Result<Option<(String, String)>, ApiError> {
+        let photo_pair = meal
+            .photo_pair()
+            .map_err(|e| ApiError::InvalidValue(S!(e)))?;
         let mut transaction = postgres.begin().await?;
 
         let description_id = Self::insert_description(&mut transaction, meal, user).await?;
@@ -260,9 +264,7 @@ VALUES
         let date_id = Self::insert_date(&mut transaction, meal, user).await?;
         let meal_person_id = Self::insert_person(&mut transaction, meal, user).await?;
 
-        let photo_id = if let Some(converted) = &meal.photo_converted
-            && let Some(original) = &meal.photo_original
-        {
+        let photo_id = if let Some((original, converted)) = photo_pair {
             Some(Self::insert_photo(&mut transaction, converted, original, user).await?)
         } else {
             None

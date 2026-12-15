@@ -356,15 +356,19 @@ impl IncomingDeserializer {
         Person::try_from(parsed.as_str()).map_or(Err(de::Error::custom(name)), Ok)
     }
 
-    /// Only allow strings, and trim said string
+    /// Trim a string. Reject empty strings and strings longer than 99 chars.
     pub fn trimmed<'de, D>(deserializer: D) -> Result<String, D::Error>
     where
         D: Deserializer<'de>,
     {
         let name = "trimmed";
-        let parsed = Self::parse_string(deserializer, name)?;
+        let parsed = Self::parse_string(deserializer, name)?.trim().to_owned();
 
-        Ok(parsed.trim().to_owned())
+        let allowed_len = 1..=99;
+        if !allowed_len.contains(&parsed.chars().count()) {
+            return Err(de::Error::custom(name));
+        }
+        Ok(parsed)
     }
 
     // Check if a given string is in the exact format yyyy-mm-dd, from genesis date to today
@@ -922,6 +926,15 @@ mod tests {
         let result = result.unwrap();
         assert!(!result.contains('\n'));
         assert!(!result.contains(' '));
+    }
+
+    #[test]
+    fn incoming_serializer_trimmed_err() {
+        for input in [S!(""), S!("   "), S!("\n\t "), S!(&"a".repeat(100))] {
+            let deserializer: StringDeserializer<ValueError> = input.into_deserializer();
+            let result = IncomingDeserializer::trimmed(deserializer);
+            assert!(result.is_err());
+        }
     }
 
     #[test]
