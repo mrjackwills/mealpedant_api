@@ -15,8 +15,7 @@ use crate::{
     C, S,
     api_error::ApiError,
     database::{
-        MealResponse, ModelPasswordReset, ModelUser, ModelUserAgentIp, RateLimit, RedisSession,
-        admin_queries,
+        ModelPasswordReset, ModelUser, ModelUserAgentIp, RateLimit, RedisSession, admin_queries,
         backup::{BackupType, create_backup},
     },
     define_routes,
@@ -29,7 +28,7 @@ use crate::{
         deserializer::IncomingDeserializer as is,
         get_cookie_ulid,
         ij::{self, Path, PhotoName},
-        oj::{self, AdminPhoto},
+        oj::{self, AdminPhoto, MealInfo},
     },
 };
 
@@ -238,7 +237,7 @@ impl AdminRouter {
     async fn cache_delete(
         State(state): State<ApiState>,
     ) -> Result<axum::http::StatusCode, ApiError> {
-        MealResponse::cache_delete(&state.redis).await?;
+        MealInfo::cache_delete(&state.redis).await?;
         Ok(axum::http::StatusCode::OK)
     }
 

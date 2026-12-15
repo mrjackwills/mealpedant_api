@@ -9,12 +9,13 @@ use crate::{
     C, S,
     api::{ApiRouter, ApiState},
     api_error::ApiError,
-    database::{FromModel, MealResponse, ModelMeal, ModelMissingFood, ModelUser},
+    database::{FromModel, ModelMeal, ModelMissingFood, ModelUser},
     define_routes,
     servers::{
         Outgoing,
         authentication::{authenticate_password_token, is_admin},
-        ij, oj,
+        ij,
+        oj::{self, MealInfo},
     },
 };
 
@@ -80,7 +81,7 @@ impl MealRouter {
                 let removed_photo =
                     ModelMeal::update(&state.postgres, &body.meal, &user, &original_meal).await?;
                 Self::delete_removed_photo(&state, removed_photo).await;
-                MealResponse::cache_delete(&state.redis).await?;
+                MealInfo::cache_delete(&state.redis).await?;
                 Ok(axum::http::StatusCode::OK)
             }
             _ => Err(ApiError::InvalidValue(S!("unknown meal"))),
@@ -103,7 +104,7 @@ impl MealRouter {
         } else {
             tokio::try_join!(
                 ModelMeal::insert(&state.postgres, &body, &user),
-                MealResponse::cache_delete(&state.redis)
+                MealInfo::cache_delete(&state.redis)
             )?;
             Ok(axum::http::StatusCode::OK)
         }
@@ -146,7 +147,7 @@ impl MealRouter {
         }
         let removed_photo = ModelMeal::delete(&state.postgres, &person, date).await?;
         Self::delete_removed_photo(&state, removed_photo).await;
-        MealResponse::cache_delete(&state.redis).await?;
+        MealInfo::cache_delete(&state.redis).await?;
         Ok(axum::http::StatusCode::OK)
     }
 

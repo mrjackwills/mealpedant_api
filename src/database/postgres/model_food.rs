@@ -238,18 +238,7 @@ ORDER BY
     }
 }
 
-#[allow(non_snake_case)]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct MealResponse {
-    #[serde(rename = "d")]
-    meal_descriptions: HashMap<i64, String>,
-    #[serde(rename = "c")]
-    meal_categories: HashMap<i64, (String, i64)>,
-    #[serde(rename = "m")]
-    meals: Vec<ModelDateMeal>,
-}
-
-impl MealResponse {
+impl MealInfo {
     /// Get the redis key for the meals data
     fn key(both: Option<()>) -> String {
         match both {

@@ -12,8 +12,8 @@ use crate::{
     api_error::ApiError,
     argon::ArgonHash,
     database::{
-        MealResponse, ModelBannedEmail, ModelLogin, ModelPasswordReset, ModelUser,
-        ModelUserAgentIp, RedisNewUser, RedisSession,
+        ModelBannedEmail, ModelLogin, ModelPasswordReset, ModelUser, ModelUserAgentIp,
+        RedisNewUser, RedisSession,
     },
     define_routes,
     emailer::{Email, EmailTemplate},
@@ -115,18 +115,14 @@ impl IncognitoRouter {
     async fn meals_get(State(state): State<ApiState>) -> Result<Outgoing<MealInfo>, ApiError> {
         Ok((
             axum::http::StatusCode::OK,
-            oj::OutgoingJson::new(
-                MealResponse::get_all(&state.postgres, &state.redis, None).await?,
-            ),
+            oj::OutgoingJson::new(MealInfo::get_all(&state.postgres, &state.redis, None).await?),
         ))
     }
 
     async fn hash_get(State(state): State<ApiState>) -> Result<Outgoing<String>, ApiError> {
         Ok((
             axum::http::StatusCode::OK,
-            oj::OutgoingJson::new(
-                MealResponse::get_hash(&state.postgres, &state.redis, None).await?,
-            ),
+            oj::OutgoingJson::new(MealInfo::get_hash(&state.postgres, &state.redis, None).await?),
         ))
     }
 

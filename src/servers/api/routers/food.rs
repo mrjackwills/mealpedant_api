@@ -4,7 +4,6 @@ use crate::{
     C,
     api::{ApiRouter, ApiState},
     api_error::ApiError,
-    database::MealResponse,
     define_routes,
     servers::{
         Outgoing,
@@ -37,7 +36,7 @@ impl FoodRouter {
         Ok((
             axum::http::StatusCode::OK,
             oj::OutgoingJson::new(
-                MealResponse::get_all(&state.postgres, &state.redis, Some(())).await?,
+                MealInfo::get_all(&state.postgres, &state.redis, Some(())).await?,
             ),
         ))
     }
@@ -47,7 +46,7 @@ impl FoodRouter {
         Ok((
             axum::http::StatusCode::OK,
             oj::OutgoingJson::new(
-                MealResponse::get_hash(&state.postgres, &state.redis, Some(())).await?,
+                MealInfo::get_hash(&state.postgres, &state.redis, Some(())).await?,
             ),
         ))
     }
