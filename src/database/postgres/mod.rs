@@ -54,7 +54,7 @@ impl TryFrom<&str> for Person {
         match x {
             "Dave" => Ok(Self::Dave),
             "Jack" => Ok(Self::Jack),
-            _ => Err(ApiError::Internal(S!("from person"))),
+            _ => Err(ApiError::InvalidValue(S!("from person"))),
         }
     }
 }
